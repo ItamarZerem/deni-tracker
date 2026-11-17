@@ -184,13 +184,33 @@ def official_status(tip: dt.datetime) -> Optional[tuple]:
             t -= dt.timedelta(minutes=15)
             continue
         text = "\n".join(p.extract_text(extraction_mode="layout") for p in PdfReader(io.BytesIO(pdf)).pages)
-        for line in text.splitlines():
-            if f"{LAST_NAME}," in line:
-                m = re.search(r"(Available|Probable|Questionable|Doubtful|Out)\s+(.*)$", line)
-                if m:
-                    return m.group(1), re.sub(r"\s+", " ", m.group(2)).strip()
-        return "Available", ""
+        return parse_report(text)
     return None
+
+
+REPORT_STATUS = r"\b(Available|Probable|Questionable|Doubtful|Out)\b"
+REASON_START = ("Injury/Illness", "G League", "Not With Team", "Personal", "League Suspension", "Rest")
+
+
+def parse_report(text: str) -> Optional[tuple]:
+    """‏השורה של דני בדוח. ‏כשהסיבה ארוכה היא נדחקת לשורה הבאה, והשורה של השם נגמרת
+    בסטטוס (17.11.26: «Avdija, Deni   Questionable» ואז «Injury/Illness -Left Foot»).
+    ‏אם יש שורה של דני ואין בה סטטוס שאפשר לקרוא, מחזירים None ולא «כשיר»."""
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if f"{LAST_NAME}," not in line:
+            continue
+        m = re.search(REPORT_STATUS + r"\s*(.*)$", line)
+        if not m and i + 1 < len(lines):  # ‏הסטטוס עצמו ירד שורה
+            m = re.match(r"\s*" + REPORT_STATUS + r"\s*(.*)$", lines[i + 1])
+            i += 1
+        if not m:
+            return None
+        reason = re.sub(r"\s+", " ", m.group(2)).strip()
+        if not reason and i + 1 < len(lines) and lines[i + 1].strip().startswith(REASON_START):
+            reason = re.sub(r"\s+", " ", lines[i + 1]).strip()
+        return m.group(1), reason
+    return "Available", ""
 
 
 def espn_status(game_id: str) -> tuple:

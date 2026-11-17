@@ -361,6 +361,22 @@ class Misc(unittest.TestCase):
         self.assertEqual(tracker.reason_he("Injury/Illness - Left Hamstring; Strain"), "שריר אחורי בירך שמאל")
         self.assertEqual(tracker.reason_he("Rest"), "מנוחה")
 
+    def test_parse_report(self):
+        pad = " " * 40
+        # ‏17.11.26: הסיבה נדחקה לשורה הבאה, והשורה של השם נגמרת בסטטוס
+        wrapped = (f"{pad}Inflammation / Soreness\n"
+                   f"   POR@MIN   Portland  Trail Blazers   Avdija, Deni   Questionable\n"
+                   f"{pad}Injury/Illness -Left Foot\n")
+        s, reason = tracker.parse_report(wrapped)
+        self.assertEqual(s, "Questionable")
+        self.assertEqual(tracker.reason_he(reason), "כף רגל שמאל")
+        one = "   Portland Trail Blazers   Avdija, Deni   Out   Injury/Illness - Right Ankle; Sprain\n"
+        self.assertEqual(tracker.parse_report(one), ("Out", "Injury/Illness - Right Ankle; Sprain"))
+        down = f"   Avdija, Deni\n{pad}Doubtful   Injury/Illness - Back\n"
+        self.assertEqual(tracker.parse_report(down), ("Doubtful", "Injury/Illness - Back"))
+        self.assertEqual(tracker.parse_report("   Avdija, Deni\n   something else\n"), None)
+        self.assertEqual(tracker.parse_report("   Grant, Jerami   Out   Rest\n"), ("Available", ""))
+
 
 if __name__ == "__main__":
     unittest.main()

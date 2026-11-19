@@ -560,6 +560,7 @@ def publish_preview(game: dict, gs: dict) -> None:
     tg("sendPhoto", {"chat_id": CHANNEL, "caption": preview_text(game, tv, status, gs.get("headline", ""))},
        card_for(game, status))
     gs["preview"] = now_utc().isoformat()
+    gs["tv_said"] = tv or ""
     gs["status"] = status[0] if status[0] in DOUBT else "Available"
     print("נשלח")
     if gs.get("draft"):
@@ -575,6 +576,29 @@ def publish_preview(game: dict, gs: dict) -> None:
 def post(text: str) -> None:
     tg("sendMessage", {"chat_id": CHANNEL, "text": text})
     print("נשלח")
+
+
+TV_EVERY = dt.timedelta(minutes=30)
+
+
+def tv_phase(game: dict, gs: dict, now: dt.datetime) -> None:
+    """‏ספורט 5 מזיזים משחקים בין הערוצים גם אחרי הודעת המשחק (19.11.26: ספורט 5 ← 5 Stars, כשמשחק
+    אחר באותה שעה תפס את הערוץ הראשי). ‏עד הפתיחה בודקים שוב כל חצי שעה, ואם השתנה - עדכון.
+    ‏בחירה ידנית של איתמר גוברת, ומשחק שנעלם מהלוח לא מבטל את מה שנאמר."""
+    if "tv" in gs or now >= game["tip"]:
+        return
+    if gs.get("tv_checked") and now - dt.datetime.fromisoformat(gs["tv_checked"]) < TV_EVERY:
+        return
+    gs["tv_checked"] = now.isoformat()
+    found = sport5_channel(game)
+    if not found:
+        return
+    if "tv_said" not in gs:  # ‏הודעה שפורסמה לפני שנשמר מה נאמר בה
+        gs["tv_said"] = found
+    elif found != gs["tv_said"]:
+        post(f"📺 עדכון: המשחק {when_word(game['tip'], now)} ({clock(game['tip'])}) "
+             f"מול {team_he(game['them']['abbr'])} משודר {on_tv(found)}")
+        gs["tv_said"] = found
 
 
 def status_phase(game: dict, gs: dict, now: dt.datetime, data: Optional[dict]) -> None:
@@ -627,6 +651,10 @@ def process(game: dict, nxt: Optional[dict], state: dict, now: dt.datetime,
 
     if gs.get("preview") and not gs.get("final") and now < tip + STATUS_UNTIL:
         status_phase(game, gs, now, data)
+        save_state(state)
+
+    if gs.get("preview") and now < tip:
+        safely(tv_phase, game, gs, now)
         save_state(state)
 
     if data is None:

@@ -211,7 +211,9 @@ def sport5_channel(game: dict, page: Optional[str] = None) -> Optional[str]:
     לא נמצא. ‏ספורט מובייל (האפליקציה) רק אם אין שידור בערוץ טלוויזיה."""
     il = game["tip"].astimezone(IL)
     if page is None:
-        req = urllib.request.Request(SPORT5_URL.format(il.date()), headers={"User-Agent": "Mozilla/5.0"})
+        # ‏מבקשים עותק טרי משרתי המטמון (19.11.26: לוח ישן לרגע הוליד עדכון שגוי). ‏⚠️ פרמטר נוסף בכתובת = שגיאה 500.
+        req = urllib.request.Request(SPORT5_URL.format(il.date()),
+                                     headers={"User-Agent": "Mozilla/5.0", "Cache-Control": "no-cache"})
         page = urllib.request.urlopen(req, timeout=20).read().decode("utf-8", "replace")
     key = SPORT5_KEY.get(game["us"]["abbr"], team_he(game["us"]["abbr"]))
     found = []
@@ -578,14 +580,17 @@ def post(text: str) -> None:
     print("נשלח")
 
 
-TV_EVERY = dt.timedelta(minutes=30)
+TV_EVERY = dt.timedelta(minutes=15)
+TV_STABLE = dt.timedelta(hours=1)
 
 
 def tv_phase(game: dict, gs: dict, now: dt.datetime) -> None:
     """‏ספורט 5 מזיזים משחקים בין הערוצים גם אחרי הודעת המשחק (19.11.26: ספורט 5 ← 5 Stars, כשמשחק
-    אחר באותה שעה תפס את הערוץ הראשי). ‏עד הפתיחה בודקים שוב כל חצי שעה, ואם השתנה - עדכון.
+    אחר באותה שעה תפס את הערוץ הראשי). ‏עד הפתיחה בודקים שוב כל רבע שעה.
+    ‏באותו ערב הלוח «קפץ» לרגע לערוץ הישן, ויצאו שני עדכונים סותרים. ‏לכן: ערוץ חדש מתפרסם רק אם
+    הופיע בכל הבדיקות במשך שעה (קריאה אחרת באמצע מאפסת), ולכל היותר עדכון אחד למשחק.
     ‏בחירה ידנית של איתמר גוברת, ומשחק שנעלם מהלוח לא מבטל את מה שנאמר."""
-    if "tv" in gs or now >= game["tip"]:
+    if "tv" in gs or gs.get("tv_updated") or now >= game["tip"]:
         return
     if gs.get("tv_checked") and now - dt.datetime.fromisoformat(gs["tv_checked"]) < TV_EVERY:
         return
@@ -595,10 +600,19 @@ def tv_phase(game: dict, gs: dict, now: dt.datetime) -> None:
         return
     if "tv_said" not in gs:  # ‏הודעה שפורסמה לפני שנשמר מה נאמר בה
         gs["tv_said"] = found
-    elif found != gs["tv_said"]:
+        return
+    if found == gs["tv_said"]:
+        gs.pop("tv_new", None)
+        return
+    new = gs.get("tv_new")
+    if not new or new["tv"] != found:
+        gs["tv_new"] = {"tv": found, "since": now.isoformat()}
+        return
+    if now - dt.datetime.fromisoformat(new["since"]) >= TV_STABLE:
         post(f"📺 עדכון: המשחק {when_word(game['tip'], now)} ({clock(game['tip'])}) "
              f"מול {team_he(game['them']['abbr'])} משודר {on_tv(found)}")
-        gs["tv_said"] = found
+        gs["tv_said"], gs["tv_updated"] = found, now.isoformat()
+        gs.pop("tv_new", None)
 
 
 def status_phase(game: dict, gs: dict, now: dt.datetime, data: Optional[dict]) -> None:

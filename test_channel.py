@@ -144,24 +144,48 @@ class Sport5(unittest.TestCase):
             self.assertIsNone(channel.tv_for(game(), {}))
 
     def test_tv_change_after_preview(self):
-        """‏19.11.26: ספורט 5 העבירו את המשחק ל-5 Stars אחרי הודעת המשחק. ‏עד הפתיחה - עדכון, פעם אחת."""
+        """‏19.11.26: ספורט 5 העבירו את המשחק ל-5 Stars, והלוח «קפץ» לרגע חזרה. ‏מתפרסם רק שינוי שהחזיק שעה, ופעם אחת."""
         g, t0 = game(), dt.datetime(2026, 10, 27, 20, 0, tzinfo=UTC)
-        posted, found = [], ["ספורט 5 Stars"]
+        m = lambda n: t0 + dt.timedelta(minutes=n)
+        posted, found = [], ["ספורט 5"]
         with mock.patch.object(channel, "post", posted.append), \
                 mock.patch.object(channel, "sport5_channel", lambda g: found[0]):
-            gs = {"tv_said": "ספורט 5"}
-            channel.tv_phase(g, gs, t0)
+            # ‏הקפיצה של הערב: 5 Stars → ספורט 5 לחצי שעה → 5 Stars. ‏שום עדכון.
+            gs = {"tv_said": "ספורט 5 Stars"}
+            for n in (0, 15, 30):
+                channel.tv_phase(g, gs, m(n))
+            found[0] = "ספורט 5 Stars"
+            channel.tv_phase(g, gs, m(45))
+            self.assertEqual(posted, [])
+            self.assertNotIn("tv_new", gs)
+            # ‏שינוי אמיתי: מתפרסם אחרי שעה של יציבות, ורק פעם אחת
+            gs, found[0] = {"tv_said": "ספורט 5"}, "ספורט 5 Stars"
+            for n in (0, 15, 30, 45):
+                channel.tv_phase(g, gs, m(n))
+            self.assertEqual(posted, [])
+            channel.tv_phase(g, gs, m(60))
             self.assertEqual(len(posted), 1)
             self.assertIn("משודר בספורט 5 Stars", posted[0])
-            channel.tv_phase(g, gs, t0 + dt.timedelta(hours=1))  # ‏אותו ערוץ - שקט
-            channel.tv_phase(g, {"tv_said": "ספורט 5", "tv_checked": t0.isoformat()},
-                             t0 + dt.timedelta(minutes=10))    # ‏עוד לא עברה חצי שעה
-            channel.tv_phase(g, {"tv_said": "ספורט 5", "tv": "ספורט 5"}, t0)  # ‏איתמר בחר ידנית
-            channel.tv_phase(g, {"tv_said": "ספורט 5"}, g["tip"])            # ‏אחרי הפתיחה
-            gs = {}  # ‏הודעה מלפני השינוי: רק נשמר מה יש עכשיו
+            found[0] = "ספורט 5"
+            for n in range(75, 300, 15):
+                channel.tv_phase(g, gs, m(n))
+            self.assertEqual(len(posted), 1)
+            # ‏קריאה אחרת באמצע מאפסת את השעה
+            gs, found[0] = {"tv_said": "ספורט 5"}, "ספורט 5 Stars"
+            channel.tv_phase(g, gs, m(0))
+            found[0] = "ספורט 6"
+            channel.tv_phase(g, gs, m(30))
+            found[0] = "ספורט 5 Stars"
+            channel.tv_phase(g, gs, m(45))
+            channel.tv_phase(g, gs, m(90))
+            self.assertEqual(len(posted), 1)
+            # ‏בחירה ידנית, אחרי הפתיחה, הודעה ישנה בלי tv_said, ומשחק שנעלם מהלוח
+            channel.tv_phase(g, {"tv_said": "ספורט 5", "tv": "ספורט 5"}, t0)
+            channel.tv_phase(g, {"tv_said": "ספורט 5"}, g["tip"])
+            gs = {}
             channel.tv_phase(g, gs, t0)
             self.assertEqual(gs["tv_said"], "ספורט 5 Stars")
-            found[0] = None  # ‏נעלם מהלוח - לא מבטלים
+            found[0] = None
             gs = {"tv_said": "ספורט 5"}
             channel.tv_phase(g, gs, t0)
             self.assertEqual(gs["tv_said"], "ספורט 5")

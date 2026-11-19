@@ -192,6 +192,22 @@ class Sport5(unittest.TestCase):
         self.assertEqual(len(posted), 1)
 
 
+    def test_wait_note_instead_of_poll(self):
+        """‏דני בספק בשעת הסקר: הודעה שנעדכן, עם הערכת זמן. ‏פעם אחת, ולא כשכבר הוחלט."""
+        g = game(tip="2026-11-20T01:00:00+00:00")  # ‏3:00 בלילה
+        now = dt.datetime(2026, 11, 19, 13, 0, tzinfo=UTC)
+        text = channel.wait_note_text(g, "Questionable", now)
+        self.assertIn("דני עדיין בספק למשחק הלילה (3:00)", text)
+        self.assertIn("בין 1:30 ל-2:30", text)
+        self.assertIn("בספק גדול", channel.wait_note_text(g, "Doubtful", now))
+        posted = []
+        with mock.patch.object(channel, "post", posted.append):
+            gs = {"status": "Questionable"}
+            channel.send_wait_note(g, gs, now)
+        self.assertEqual(len(posted), 1)
+        self.assertIn("wait_note", gs)
+
+
 class Flow(unittest.TestCase):
     """‏process() מול זמנים ומצבים שונים. ‏tg נאסף לרשימה במקום לשלוח."""
 
@@ -253,10 +269,26 @@ class Flow(unittest.TestCase):
         self.assertFalse(any("התשובה" in t for t in self.channel_msgs()))   # ‏בלי תגובה עם התשובה
 
     def test_no_poll_when_doubtful(self):
+        """‏בספק: במקום הסקר - «נעדכן ברגע שתצא», פעם אחת. ‏שוחרר אחר כך: עדכון, ואז הסקר."""
         self.injury = ("Questionable", "Ankle")
         self.at(-17 * 60)
         self.at(-14 * 60)
+        self.at(-13 * 60)
         self.assertEqual(self.polls(), [])
+        self.assertEqual(sum("⏳" in t for t in self.channel_msgs()), 1)
+        self.injury = ("Available", "")
+        self.at(-60)                 # ‏עדכון «כשיר»
+        self.at(-55)                 # ‏והסקר בבדיקה שאחריו
+        self.assertEqual([m for m, _ in self.polls()], ["sendPoll"])
+
+    def test_no_wait_note_close_to_tip_or_out(self):
+        self.injury = ("Questionable", "Ankle")
+        self.at(-17 * 60)
+        self.state["games"][self.g["id"]]["status"] = "Out"
+        self.at(-14 * 60)
+        self.state["games"][self.g["id"]]["status"] = "Questionable"
+        self.at(-40)                 # ‏פחות מ-45 דקות לפתיחה
+        self.assertFalse(any("⏳" in t for t in self.channel_msgs()))
 
     def test_milestone_posted_once(self):
         self.log = [{"id": "9", "type": 2, "season": 2027, "MIN": 30, "PTS": 9, "REB": 14, "AST": 3, "STL": 0, "BLK": 0}]
@@ -306,11 +338,14 @@ class Flow(unittest.TestCase):
         self.at(-17 * 60 + 5)
         self.assertIn("בספק", self.channel_msgs()[0])
         self.at(-120)
-        self.assertEqual(len(self.channel_msgs()), 1)   # ‏אין שינוי - אין הודעה
+        self.at(-115)
+        msgs = self.channel_msgs()   # ‏אין שינוי - רק «נעדכן ברגע שתצא» במקום הסקר
+        self.assertEqual(len(msgs), 2)
+        self.assertIn("⏳", msgs[1])
         self.injury = ("Available", "")
         self.at(-60)
         self.at(-55)
-        self.assertEqual(self.channel_msgs()[1:], ["✅ עדכון: דני כשיר וישחק הלילה!"])
+        self.assertEqual(self.channel_msgs()[2:], ["✅ עדכון: דני כשיר וישחק הלילה!"])
 
     def test_newly_doubtful_after_preview(self):
         self.at(-17 * 60 + 5)

@@ -653,6 +653,11 @@ def process(game: dict, nxt: Optional[dict], state: dict, now: dt.datetime,
         safely(send_poll, game, gs)
         save_state(state)
 
+    if gs.get("preview") and not gs.get("poll") and not gs.get("wait_note") \
+            and gs.get("status") in ("Questionable", "Doubtful") and poll_at(tip) <= now < tip - WAIT_NOTE_LAST:
+        safely(send_wait_note, game, gs, now)
+        save_state(state)
+
     data = None
     if now >= tip:
         data = get_json(f"{ESPN}/summary?event={game['id']}")
@@ -754,6 +759,23 @@ POLL_AFTER = dt.timedelta(hours=3)
 def poll_at(tip: dt.datetime) -> dt.datetime:
     """‏3 שעות אחרי הודעת המשחק, ולכל המאוחר שעה לפני הפתיחה."""
     return min(preview_at(tip) + POLL_AFTER, tip - dt.timedelta(hours=1))
+
+
+WAIT_NOTE_LAST = dt.timedelta(minutes=45)  # ‏קרוב מזה לפתיחה ההחלטה כבר אמורה לצאת, וההודעה מיותרת
+
+
+def wait_note_text(game: dict, status: str, now: dt.datetime) -> str:
+    tip = game["tip"]
+    doubt = "בספק גדול" if status == "Doubtful" else "בספק"
+    return (f"⏳ דני עדיין {doubt} למשחק {when_word(tip, now)} ({clock(tip)}) מול {team_he(game['them']['abbr'])}\n"
+            f"ההחלטה אם ישחק מתקבלת בדרך כלל סמוך למשחק, בערך בין {clock(tip - dt.timedelta(minutes=90))} "
+            f"ל-{clock(tip - dt.timedelta(minutes=30))}, ולפעמים רק ממש לפני הפתיחה. נעדכן כאן ברגע שתצא")
+
+
+def send_wait_note(game: dict, gs: dict, now: dt.datetime) -> None:
+    """‏במקום הסקר, כשדני בספק (איתמר, 19.11.26): שלא ייראה שהערוץ שכח. ‏אם ישוחרר אחר כך, הסקר עוד יוצא."""
+    post(wait_note_text(game, gs["status"], now))
+    gs["wait_note"] = now.isoformat()
 
 
 def send_poll(game: dict, gs: dict) -> None:

@@ -1319,13 +1319,17 @@ def announce_answer(state: dict, action: str) -> None:
 
 # ---------------------------------------------------------------- כתבות
 # ‏הכתבות נכתבות על המק של איתמר (tool/writer.py), שם גם נשלחת הטיוטה. ‏הריפו ציבורי, לכן הטקסט לא
-# ‏נשמר בו ולא במצב: הוא נמצא רק בהודעת הטיוטה עצמה, ומשם הוא מתפרסם כשאיתמר לוחץ.
+# ‏נשמר בו ולא במצב. ‏כתבה שעברה את ג'מיני מתפרסמת מהמק ישירות; טיוטה מגיעה לכאן רק כשהעריכה נכשלה.
 
-def art_text(draft: str) -> str:
-    """‏הכתבה מתוך הודעת הטיוטה: בלי שורת הטיוטה שמעליה, עם כותרת מודגשת."""
-    _, _, article = draft.partition("\n\n")
+def art_html(article: str) -> str:
+    """‏הכתבה כפי שהיא מתפרסמת בערוץ: השורה הראשונה כותרת מודגשת."""
     title, _, body = article.strip().partition("\n")
     return f"<b>{html.escape(title.strip())}</b>\n{html.escape(body)}" if body else ""
+
+
+def art_text(draft: str) -> str:
+    """‏הכתבה מתוך הודעת הטיוטה: בלי שורת הטיוטה שמעליה."""
+    return art_html(draft.partition("\n\n")[2])
 
 
 def art_answer(state: dict, action: str, msg: dict) -> None:
@@ -1352,6 +1356,14 @@ def art_answer(state: dict, action: str, msg: dict) -> None:
         print("עדכון טיוטה נכשל:", e)
 
 
+def nightly_send(text: str, as_html: bool) -> None:
+    """‏סיכום הלילה בנבא (nightly.py): רק בפרטי לאיתמר."""
+    params = {"chat_id": ADMIN, "text": text}
+    if as_html:
+        params["parse_mode"] = "HTML"
+    tg("sendMessage", params)
+
+
 def run() -> None:
     if not DRY and not (TOKEN and CHANNEL):
         print("הבוט לא מוגדר")
@@ -1361,6 +1373,9 @@ def run() -> None:
     games = schedule(os.environ.get("DENI_TEAM") or tracker.current_team_id())
     handle_updates(state, games)
     safely(weekly_phase, state, games, now)
+    if ADMIN:
+        import nightly
+        safely(nightly.phase, state, now, nightly_send, save_state, team_he)
     if games:
         safely(interviews_phase, state, now, games[0]["us"]["abbr"])
     active = False

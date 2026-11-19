@@ -9,7 +9,9 @@ AGENTS=$HOME/Library/LaunchAgents
 mkdir -p "$BASE" "$LOGS"
 cp "$SRC/writer_gate.py" "$BASE/gate.py"
 cp "$SRC/writer.command" "$BASE/writer.command"
-chmod +x "$BASE/writer.command"
+cp "$SRC/news.command" "$BASE/news.command"
+chmod +x "$BASE/writer.command" "$BASE/news.command"
+mkdir -p "$HOME/Library/Logs/deni-news"
 
 if [[ ! -s "$BASE/telegram_token" ]]; then
   TOKEN=$(pbpaste | tr -d '[:space:]')
@@ -50,7 +52,22 @@ cat > "$AGENTS/com.itamar.deni-writer-gate.plist" <<PLIST
 </dict></plist>
 PLIST
 
-for LABEL in com.itamar.deni-writer com.itamar.deni-writer-gate; do
+# ‏סוכן החדשות: השער מפעיל אותו רק כשיש פריטים חדשים (בדיקה פעם בשעתיים)
+cat > "$AGENTS/com.itamar.deni-news.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.itamar.deni-news</string>
+  <key>ProgramArguments</key><array>
+    <string>/usr/bin/open</string><string>-g</string><string>-a</string><string>Terminal</string>
+    <string>$BASE/news.command</string>
+  </array>
+  <key>StandardOutPath</key><string>$HOME/Library/Logs/deni-news/launchd.log</string>
+  <key>StandardErrorPath</key><string>$HOME/Library/Logs/deni-news/launchd.log</string>
+</dict></plist>
+PLIST
+
+for LABEL in com.itamar.deni-writer com.itamar.deni-writer-gate com.itamar.deni-news; do
   launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
   launchctl bootstrap "gui/$(id -u)" "$AGENTS/$LABEL.plist"
 done
@@ -60,8 +77,11 @@ done
 import json, os
 path = os.path.expanduser("~/Library/Application Support/Cockpit/data/projects/deni.json")
 p = json.load(open(path))
-if not any(a.get("id") == "writer" for a in p.get("agents", [])):
-    p.setdefault("agents", []).append({"id": "writer", "name": "כתבות", "launchdLabel": "com.itamar.deni-writer"})
-    json.dump(p, open(path, "w"), ensure_ascii=False, indent=2)
+agents = p.setdefault("agents", [])
+for a in ({"id": "writer", "name": "כתבות", "launchdLabel": "com.itamar.deni-writer"},
+          {"id": "news", "name": "חדשות", "launchdLabel": "com.itamar.deni-news"}):
+    if not any(x.get("id") == a["id"] for x in agents):
+        agents.append(a)
+json.dump(p, open(path, "w"), ensure_ascii=False, indent=2)
 PY
-echo "✅ הסוכן מותקן"
+echo "✅ הסוכנים מותקנים (כתבות וחדשות)"

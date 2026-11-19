@@ -7,16 +7,25 @@
   gate.py tick          launchd מריץ כל 10 דקות: מעדכן את next_run ואת missed.log, ומפעיל את הסוכן אם הגיע הזמן
   gate.py pick          מה הסוכן צריך לכתוב עכשיו: «<mode> <gameId>», או כלום
   gate.py begin <key>   ניסיון התחיל
-  gate.py done <key>    הטיוטה נשלחה
+  gate.py done <key>    הכתבה פורסמה, או שנשלחה טיוטה
+  gate.py news          בדיקת החדשות עכשיו, בלי לחכות לשעתיים (בלי להפעיל את הסוכן)
+
+החדשות: פעם בשעתיים השער קורא את הפידים (בלי Claude), מסנן סיכומי משחקים, הימורים ומה שכבר נראה,
+ושומר את מה שנשאר ב-news.json. רק אם נשאר משהו הוא מפעיל את סוכן החדשות (tool/news.py).
 
 ⛔ איתמר רואה את הטרמינל ואת עמוד הסוכנים: השער קורא מהלוח רק זמנים ו«הסתיים», ולא תוצאות.
 """
 import datetime as dt
+import email.utils
+import html
 import json
 import os
+import re
 import subprocess
 import sys
+import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 
 HOME = os.path.expanduser("~")
 BASE = os.environ.get("DENI_WRITER_HOME", os.path.join(HOME, ".config/deni-writer"))
@@ -38,6 +47,40 @@ MISSED_KEEP = 24 * H       # כמה זמן מציגים כתבה שהוחמצה
 RETRY_AFTER = dt.timedelta(minutes=30)
 MAX_ATTEMPTS = 3
 RECAP_LATE = 2 * H         # סיכום שלא נכתב שעתיים אחרי המועד נחשב לא רץ
+
+NEWS_STATE = os.path.join(BASE, "news.json")
+NEWS_LABEL = "com.itamar.deni-news"
+NEWS_EVERY = 2 * H              # איתמר, 18.11.26: «לא בתדירות כל כך גבוהה», המק כבר עושה הרבה
+NEWS_MAX_AGE = 48 * H
+NEWS_RETRY = dt.timedelta(minutes=30)
+NEWS_DAILY_CAP = 3              # כמו ב-news.py: מעבר לזה מפעילים רק על טרייד או חוזה
+NEWS_SEEN_KEEP = 14 * 24 * H
+GNEWS = "https://news.google.com/rss/search?q={}&hl={}&gl={}&ceid={}:{}"
+NEWS_FEEDS = [
+    ("Hoops Rumors", "https://www.hoopsrumors.com/players/deni-avdija/feed"),
+    ("Google News", GNEWS.format(urllib.parse.quote('"Deni Avdija" when:2d'), "en-US", "US", "US", "en")),
+    ("Google News", GNEWS.format(urllib.parse.quote('"דני אבדיה" when:2d'), "he", "IL", "IL", "he")),
+    # ‏הקבוצה כולה (איתמר, 19.11.26): שמועות טרייד על שחקנים אחרים, החתמות, מאמן, פציעה ארוכה של שחקן מרכזי.
+    # ‏⚠️ אחרי טרייד של דני - להחליף לקבוצה החדשה.
+    ("Hoops Rumors", "https://www.hoopsrumors.com/portland-trail-blazers/feed"),
+    ("Google News", GNEWS.format(urllib.parse.quote(
+        '"Trail Blazers" (trade OR rumors OR contract OR extension OR signs OR waived OR injury OR coach OR owner) when:2d'),
+        "en-US", "US", "US", "en")),
+]
+# ‏מה שהערוץ כבר מכסה, או שאינו חדשה. ‏Claude מחליט בסוף, זה רק כדי לא להפעיל אותו לחינם.
+GAME_NOISE = re.compile(
+    r"\d{2,3}\s*[-–]\s*\d{2,3}|\b(vs\.?|versus|against|game|games|preview|predictions?|picks?|odds|props?|"
+    r"bet(s|ting)?|parlay|fantasy|dfs|how to watch|live|stream|recap|takeaways|observations|grades?|ratings|"
+    r"box score|thread|highlights|tonight|injury (status|report|update)|listed|questionable|probable|doubtful|"
+    r"ruled out|status|lineup|beats?|defeats?|wins?|loss|loses|lead(s|ing)?|scor(e|es|er|ing)|points|"
+    r"rebounds|assists|double-double|triple-double|and-1|and 1|hoop|basket|dunk|foul|blocks?|buzzer)\b|"
+    r"ניצח|הפסיד|הפסד|נעצר|תפקד|נכנע|גבר|חגג|נקודות|ריבאונד|אסיסט|נגד|מול|צפו|הלילה|הבוקר|משחק|קלע|שלש|מאני|המספרים|שידור|"
+    r"בספק|מצבו",
+    re.I)
+NOISE_SOURCES = re.compile(r"rotowire|fantasy|sportsbook|covers|action network|pickswise|sportsline|dimers|"
+                           r"numberfire|underdog|lineups|sportsgrid|oddsshark|betting", re.I)
+URGENT = re.compile(r"\b(trade[sd]?|deal|sign(s|ed|ing)?|extension|contract|waive[sd]?|surgery|out indefinitely|"
+                    r"weeks|MRI)\b|טרייד|הועבר|חוזה|הארכ|ניתוח|שבועות", re.I)
 
 TEAMS_HE = {
     "ATL": "אטלנטה", "BOS": "בוסטון", "BKN": "ברוקלין", "CHA": "שארלוט", "CHI": "שיקגו",
@@ -222,10 +265,129 @@ def tick() -> None:
     write_text("missed.log", "\n".join(missed_lines(all_jobs, state, now, ranges)))
     nxt = next_run(all_jobs, state, now)
     write_text("next_run", str(int(nxt.timestamp() * 1000)) if nxt else "")
-    if is_shabbat(now, ranges) or writer_running():
+    if is_shabbat(now, ranges):
+        return
+    try:
+        news_tick(now)
+    except Exception as e:
+        print(f"בדיקת החדשות נכשלה ({type(e).__name__})", flush=True)
+    if writer_running():
         return
     if any(due_auto(j, state, now) for j in all_jobs):
         subprocess.run(["/bin/launchctl", "kickstart", f"gui/{os.getuid()}/{LABEL}"], capture_output=True)
+
+
+def feed_items(data: bytes) -> list:
+    """‏RSS: [{"title", "source", "date", "link", "text"}]. ‏ב-Google News הכותרת היא «כותרת - מקור»."""
+    out = []
+    for node in ET.fromstring(data).iter("item"):
+        get = lambda tag: (node.findtext(tag) or "").strip()
+        title, source = re.sub(r"\s+", " ", html.unescape(get("title"))), get("source")
+        if source and title.endswith(f" - {source}"):
+            title = title[: -len(source) - 3]
+        try:
+            when = email.utils.parsedate_to_datetime(get("pubDate"))
+        except (TypeError, ValueError):
+            continue
+        text = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", get("description")))).strip()
+        out.append({"title": title, "source": source, "date": when.astimezone(dt.timezone.utc).isoformat(),
+                    "link": get("link"), "text": text[:600],
+                    "site": (node.find("source").get("url", "") if node.find("source") is not None else "")})
+    return out
+
+
+def news_key(title: str) -> str:
+    return re.sub(r"\W+", " ", title.lower()).strip()[:90]
+
+
+def news_wanted(item: dict, now: dt.datetime) -> bool:
+    """‏טרייד, חוזה ופציעה ארוכה עוברים תמיד. ‏השאר: בלי מילים של משחק ובלי אתרי פנטזי והימורים."""
+    if now - parse_time(item["date"]) > NEWS_MAX_AGE or NOISE_SOURCES.search(item.get("source", "")):
+        return False
+    return bool(URGENT.search(item["title"])) or not GAME_NOISE.search(item["title"])
+
+
+def load_news() -> dict:
+    try:
+        with open(NEWS_STATE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_news(state: dict) -> None:
+    os.makedirs(BASE, exist_ok=True)
+    tmp = NEWS_STATE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(state, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, NEWS_STATE)
+
+
+def collect_news(state: dict, now: dt.datetime, fetched: list) -> None:
+    """‏מוסיף לתור פריטים חדשים שעברו את הסינון. ‏בפעם הראשונה רק מסמן הכול כ«נראה», כדי שלא יתפרסמו
+    חדשות של היומיים האחרונים בבת אחת."""
+    first = "seen" not in state
+    seen = state.setdefault("seen", {})
+    queue = state.setdefault("queue", [])
+    for source, item in fetched:
+        key = news_key(item["title"])
+        if not key or key in seen:
+            continue
+        seen[key] = now.isoformat()
+        if not first and news_wanted(item, now):
+            queue.append({**item, "key": key, "source": item["source"] or source})
+    state["queue"] = [i for i in queue if now - parse_time(i["date"]) <= NEWS_MAX_AGE]
+    state["seen"] = {k: v for k, v in seen.items() if now - parse_time(v) <= NEWS_SEEN_KEEP}
+    state["checked"] = now.isoformat()
+
+
+def news_due(state: dict, now: dt.datetime) -> bool:
+    """‏להפעיל את סוכן החדשות: יש תור, לא נוסה בחצי השעה האחרונה, ולא עברנו את התקרה (חוץ מטרייד)."""
+    queue = state.get("queue", [])
+    if not queue:
+        return False
+    if state.get("kicked") and now - parse_time(state["kicked"]) < NEWS_RETRY:
+        return False
+    il = dt.timezone(2 * H)
+    today = sum(1 for p in state.get("posted", [])
+                if not p.get("urgent") and parse_time(p["at"]).astimezone(il).date() == now.astimezone(il).date())
+    return today < NEWS_DAILY_CAP or any(URGENT.search(i["title"]) for i in queue)
+
+
+def news_running() -> bool:
+    return subprocess.run(["/usr/bin/pgrep", "-f", "tool/news.sh"], capture_output=True).returncode == 0
+
+
+def news_tick(now: dt.datetime, force: bool = False) -> None:
+    if news_running():  # ‏הסוכן כותב לאותו קובץ
+        return
+    state = load_news()
+    if force or not state.get("checked") or now - parse_time(state["checked"]) >= NEWS_EVERY:
+        fetched = []
+        # ‏פיד שנוסף עכשיו: מה שכבר יש בו רק מסומן «נראה», כמו בהתקנה הראשונה.
+        known = state.setdefault("feeds", [url for _, url in NEWS_FEEDS[:3]] if "seen" in state else [])
+        for source, url in NEWS_FEEDS:
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    items = feed_items(r.read())
+            except Exception:
+                continue
+            if url in known or "seen" not in state:
+                fetched += [(source, i) for i in items]
+            else:
+                for i in items:
+                    state["seen"].setdefault(news_key(i["title"]), now.isoformat())
+            if url not in known:
+                known.append(url)
+        if fetched:
+            collect_news(state, now, fetched)
+        save_news(state)
+    if force or not news_due(state, now):
+        return
+    state["kicked"] = now.isoformat()
+    save_news(state)
+    subprocess.run(["/bin/launchctl", "kickstart", f"gui/{os.getuid()}/{NEWS_LABEL}"], capture_output=True)
 
 
 def main() -> None:
@@ -233,6 +395,9 @@ def main() -> None:
     now = now_utc()
     if cmd == "tick":
         tick()
+    elif cmd == "news":
+        news_tick(now, force=True)
+        print(f"בתור: {len(load_news().get('queue', []))}")
     elif cmd == "pick":
         j = pick_job(jobs(fetch_games()), load_state(now), now)
         if j:
@@ -246,7 +411,7 @@ def main() -> None:
             t.update(n=t["n"] + 1, last=now.isoformat())
         save_state(state)
     else:
-        sys.exit("gate.py tick|pick|begin|done")
+        sys.exit("gate.py tick|pick|begin|done|news")
 
 
 if __name__ == "__main__":

@@ -1,12 +1,13 @@
 #!/usr/bin/python3
-"""סוכן הכתבות: אוסף חומרים, נותן ל-Claude (במנוי, בלי API) לכתוב, ושולח טיוטה מוסתרת לאיתמר.
+"""סוכן הכתבות: אוסף חומרים, נותן ל-Claude (במנוי, בלי API) לכתוב, וג'מיני עורך.
 
   writer.py preview|recap <gameId>                  ריצה אמיתית
   writer.py preview|recap <gameId> --sample <קובץ>  דוגמה על משחק ישן: בלי כלי רשת ובלי שליחה
 
 ⛔ הפלט כאן נכנס ליומן שמוצג בעמוד הסוכנים, ולכן הוא ניטרלי: רק צעדים ו«נשלח». הכתבה עצמה
 נשמרת רק ב-~/.config/deni-writer/drafts ובטיוטה בטלגרם, עם הטקסט מוסתר.
-הפרסום בערוץ קורה רק כשאיתמר לוחץ על הכפתור, ב-channel.py (art_answer).
+כתבה שעברה את העריכה של ג'מיני מתפרסמת בערוץ לבד (איתמר, 14.11.26). אם העריכה נכשלה או שינתה
+מספר, לא מתפרסם כלום: איתמר מקבל טיוטה מוסתרת עם אזהרה, והכפתור מפרסם ב-channel.py (art_answer).
 """
 import datetime as dt
 import email.utils
@@ -448,21 +449,22 @@ def bundle(mode: str, game: dict, sample: bool, games: Optional[list] = None) ->
     return "\n\n".join(parts)[:60000]
 
 
-def edit_article(article: str, engine: str = "gemini") -> str:
+def edit_article(article: str, engine: str = "gemini", min_len: int = 200) -> tuple:
     """עריכת לשון אחרי הכתיבה. העורך רואה רק את הטיוטה, בלי החומר באנגלית שגורר תרגום מילולי.
-    בכל תקלה, או אם מספר כלשהו השתנה, נשארת הטיוטה המקורית: ליטוש לא שווה טעות בעובדה."""
+    מחזיר (טקסט, בעיה). בכל תקלה, או אם מספר כלשהו השתנה, נשארת הטיוטה המקורית (ליטוש לא שווה
+    טעות בעובדה), והבעיה מתוארת במילים, בלי תוכן. בעיה = לא מפרסמים לבד."""
     try:
         with open(os.path.join(ROOT, "tool", "editor_guide.md")) as f:
             guide = f.read()
         prompt = f"{guide}\n\n# הטיוטה\n\n{article}"
-        edited = extract_article(run_gemini(prompt) if engine == "gemini" else run_claude(prompt, web=False))
+        edited = extract_article(run_gemini(prompt) if engine == "gemini" else run_claude(prompt, web=False), min_len)
     except Exception as e:
         print(f"העריכה לא הצליחה ({type(e).__name__}), נשארת הטיוטה", flush=True)
-        return article
+        return article, f"ג'מיני נכשל, {type(e).__name__}"
     if not same_numbers(article, edited):
         print("העריכה שינתה מספר, נשארת הטיוטה", flush=True)
-        return article
-    return edited
+        return article, "ג'מיני שינה מספר"
+    return edited, None
 
 
 def same_numbers(a: str, b: str) -> bool:
@@ -487,7 +489,7 @@ def run_gemini(prompt: str) -> str:
     return r.stdout
 
 
-def run_claude(prompt: str, web: bool) -> str:
+def run_claude(prompt: str, web: bool, model: str = "opus") -> str:
     """Claude במנוי בלבד: מנקים מהסביבה כל מפתח API, כדי שלעולם לא ייגבה תשלום. רץ מתיקייה ריקה,
     בלי הגדרות, בלי שמירת השיחה (כדי שלא תופיע בשום רשימה) ובלי גישה לקבצים או לפקודות."""
     work = os.path.join(BASE, "work")
@@ -496,7 +498,7 @@ def run_claude(prompt: str, web: bool) -> str:
            if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "TELEGRAM_TOKEN")}
     tools = "WebSearch,WebFetch" if web else ""
     claude = shutil.which("claude") or os.path.expanduser("~/.local/bin/claude")
-    cmd = [claude, "-p", "--model", "opus", "--output-format", "text", "--no-session-persistence",
+    cmd = [claude, "-p", "--model", model, "--output-format", "text", "--no-session-persistence",
            "--setting-sources", "project", "--strict-mcp-config", "--permission-mode", "dontAsk",
            "--tools", tools, "--allowedTools", tools]
     r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, cwd=work, env=env, timeout=CLAUDE_TIMEOUT)
@@ -505,28 +507,46 @@ def run_claude(prompt: str, web: bool) -> str:
     return r.stdout
 
 
-def extract_article(output: str) -> str:
+def extract_article(output: str, min_len: int = 200) -> str:
     m = re.search(r"(?s)<article>\s*(.*?)\s*</article>", output)
     if not m:
         raise RuntimeError("לא התקבלה כתבה בפורמט הנדרש")
     text = m.group(1).strip()
-    if len(text) < 200 or len(text) > MAX_ARTICLE:
+    if len(text) < min_len or len(text) > MAX_ARTICLE:
         raise RuntimeError(f"אורך לא תקין ({len(text)} תווים)")
     return text
 
 
-def draft_message(mode: str, game: dict, article: str) -> dict:
-    """הטקסט מוסתר. שורת הכותרת לא מסגירה כלום. channel.art_text מפריד אותה בפרסום."""
-    kind = "כתבה לפני המשחק" if mode == "preview" else "סיכום המשחק"
-    head = f"📝 טיוטה · {kind} מול {channel.team_he(game['them']['abbr'])} · לחיצה על הטקסט חושפת אותו"
+def kind_of(mode: str, game: dict) -> str:
+    kind = "הכתבה לפני המשחק" if mode == "preview" else "הסיכום של המשחק"
+    return f"{kind} מול {channel.team_he(game['them']['abbr'])}"
+
+
+def draft_message(mode: str, game: dict, article: str, problem: str) -> dict:
+    """רק כשהעריכה לא עברה. הטקסט מוסתר, ושורת הכותרת לא מסגירה כלום (בלי ספרות).
+    channel.art_text מפריד אותה בפרסום, לפי השורה הריקה הראשונה, ולכן אין בה שורה ריקה."""
+    head = (f"⚠️ העריכה של ג'מיני לא עבדה ({problem}), ולכן לא פרסמתי בערוץ את {kind_of(mode, game)}. "
+            f"כדאי לבדוק בשיחה עם Claude. הטקסט של Claude מוסתר כאן, והכפתור מפרסם אותו כמו שהוא")
     return {
         "chat_id": channel.ADMIN, "parse_mode": "HTML",
-        "text": f"{html.escape(head)}\n\n<tg-spoiler>{html.escape(article)}</tg-spoiler>",
+        "text": f"{html.escape(head, quote=False)}\n\n<tg-spoiler>{html.escape(article)}</tg-spoiler>",
         "reply_markup": {"inline_keyboard": [[
             {"text": "✅ לפרסם בערוץ", "callback_data": "art|go"},
             {"text": "🚫 לא לפרסם", "callback_data": "art|no"},
         ]]},
     }
+
+
+def publish(mode: str, game: dict, article: str, cached: str) -> None:
+    """פרסום בערוץ בלי אישור. מוחקים את הטיוטה השמורה מיד אחרי הפרסום, כדי שתקלה בהודעה לאיתמר
+    לא תגרום לניסיון חוזר שיפרסם פעמיים."""
+    channel.tg("sendMessage", {"chat_id": channel.CHANNEL, "text": channel.art_html(article), "parse_mode": "HTML"})
+    os.remove(cached)
+    print("נשלח", flush=True)
+    try:
+        channel.tg("sendMessage", {"chat_id": channel.ADMIN, "text": f"📰 פורסם בערוץ: {kind_of(mode, game)}"})
+    except Exception as e:
+        print(f"ההודעה לאיתמר לא נשלחה ({type(e).__name__})", flush=True)
 
 
 def find_game(game_id: str) -> tuple:
@@ -541,18 +561,19 @@ def main(argv: list) -> int:
         with open(argv[2]) as f:
             text = f.read().strip()
         with open(argv[3], "w") as f:
-            f.write(edit_article(text, argv[1]) + "\n")
+            f.write(edit_article(text, argv[1])[0] + "\n")
         print("הגרסה הערוכה נשמרה")
         return 0
     mode, game_id = argv[0], argv[1]
     sample_path = argv[3] if len(argv) > 3 and argv[2] == "--sample" else None
     game, games = find_game(game_id)
     drafts = os.path.join(BASE, "drafts")
-    cached = os.path.join(drafts, f"{game_id}-{mode}.txt")
+    cached = os.path.join(drafts, f"{game_id}-{mode}.json")
 
     if not sample_path and os.path.exists(cached):  # ניסיון קודם כתב, והשליחה נכשלה
         with open(cached) as f:
-            article = f.read()
+            saved = json.load(f)
+        article, problem = saved["article"], saved["problem"]
     else:
         step("אוסף נתונים וכתבות")
         material = bundle(mode, game, bool(sample_path), games)
@@ -563,7 +584,7 @@ def main(argv: list) -> int:
         step("כותב את הכתבה")
         article = extract_article(run_claude(prompt, web=not sample_path))
         step("עורך את העברית")
-        article = edit_article(article)
+        article, problem = edit_article(article)
 
     if sample_path:
         with open(sample_path, "w") as f:
@@ -573,9 +594,13 @@ def main(argv: list) -> int:
 
     os.makedirs(drafts, exist_ok=True)
     with open(cached, "w") as f:
-        f.write(article)
+        json.dump({"article": article, "problem": problem}, f, ensure_ascii=False)
+    if problem is None:
+        step("מפרסם בערוץ")
+        publish(mode, game, article, cached)
+        return 0
     step("שולח טיוטה לטלגרם")
-    channel.tg("sendMessage", draft_message(mode, game, article))
+    channel.tg("sendMessage", draft_message(mode, game, article, problem))
     os.remove(cached)
     return 0
 

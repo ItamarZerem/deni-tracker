@@ -136,15 +136,16 @@ class Article(unittest.TestCase):
 
     def test_draft_hides_article_and_header_is_neutral(self):
         g = {"them": {"abbr": "DEN"}}
-        msg = writer.draft_message("recap", g, "כותרת\nניצחון 110-100 <גדול>")
+        msg = writer.draft_message("recap", g, "כותרת\nניצחון 110-100 <גדול>", "העורך שינה מספר")
         head, _, body = msg["text"].partition("\n\n")
         self.assertTrue(body.startswith("<tg-spoiler>") and body.endswith("</tg-spoiler>"))
         self.assertIn("&lt;גדול&gt;", body)
-        self.assertNotIn("110", head)
+        self.assertIn("ג'מיני", head)
+        self.assertNotRegex(head, r"\d")
 
     def test_draft_round_trip_to_channel(self):
         g = {"them": {"abbr": "DEN"}}
-        msg = writer.draft_message("preview", g, "כותרת\nפסקה")
+        msg = writer.draft_message("preview", g, "כותרת\nפסקה", "העריכה נכשלה (RuntimeError)")
         # טלגרם מחזיר בלחיצה את הטקסט בלי התגיות
         plain = msg["text"].replace("<tg-spoiler>", "").replace("</tg-spoiler>", "")
         self.assertEqual(writer.channel.art_text(plain), "<b>כותרת</b>\nפסקה")
@@ -167,23 +168,73 @@ class Editor(unittest.TestCase):
             self.assertFalse(web)
             return "בלי תגיות"
         with mock.patch.object(writer, "run_claude", fake):
-            self.assertEqual(writer.edit_article(self.DRAFT, "claude"), self.DRAFT)
+            self.assertEqual(writer.edit_article(self.DRAFT, "claude")[0], self.DRAFT)
 
     def test_uses_edited_text(self):
         edited = self.DRAFT.replace("ניצחה", "גברה")
-        self.assertEqual(self.edit(f"<article>{edited}</article>"), edited.strip())
+        self.assertEqual(self.edit(f"<article>{edited}</article>"), (edited.strip(), None))
 
     def test_changed_number_keeps_draft(self):
         edited = self.DRAFT.replace("55", "56")
-        self.assertEqual(self.edit(f"<article>{edited}</article>"), self.DRAFT)
+        text, problem = self.edit(f"<article>{edited}</article>")
+        self.assertEqual(text, self.DRAFT)
+        self.assertIsNotNone(problem)
 
     def test_number_turned_into_word_keeps_draft(self):
         edited = self.DRAFT.replace("55", "חמישים וחמש")
-        self.assertEqual(self.edit(f"<article>{edited}</article>"), self.DRAFT)
+        text, problem = self.edit(f"<article>{edited}</article>")
+        self.assertEqual(text, self.DRAFT)
+        self.assertIsNotNone(problem)
 
     def test_failure_keeps_draft(self):
-        self.assertEqual(self.edit(error=RuntimeError("x")), self.DRAFT)
-        self.assertEqual(self.edit("בלי תגיות"), self.DRAFT)
+        for out, err in ((None, RuntimeError("x")), ("בלי תגיות", None)):
+            text, problem = self.edit(out, err)
+            self.assertEqual(text, self.DRAFT)
+            self.assertIsNotNone(problem)
+
+
+class Publish(unittest.TestCase):
+    """המסלול המלא של main, בלי רשת: מה נשלח לאן, לפי תוצאת העריכה."""
+    G = {"id": "9", "them": {"abbr": "DEN"}}
+
+    def run_main(self, problem, fail_admin=False):
+        sent = []
+
+        def tg(method, params):
+            sent.append(params)
+            if fail_admin and params["chat_id"] == "ADMIN":
+                raise RuntimeError("x")
+        import tempfile
+        base = tempfile.mkdtemp()
+        with mock.patch.object(writer, "BASE", base), \
+             mock.patch.object(writer, "find_game", lambda gid: (self.G, [self.G])), \
+             mock.patch.object(writer, "bundle", lambda *a: "חומר"), \
+             mock.patch.object(writer, "run_claude", lambda p, web: "<article>כותרת\n" + "גוף " * 80 + "</article>"), \
+             mock.patch.object(writer, "edit_article", lambda a: (a, problem)), \
+             mock.patch.object(writer.channel, "CHANNEL", "CHAN"), \
+             mock.patch.object(writer.channel, "ADMIN", "ADMIN"), \
+             mock.patch.object(writer.channel, "tg", tg), \
+             mock.patch.object(writer, "step", lambda t: None):
+            self.assertEqual(writer.main(["preview", "9"]), 0)
+        self.assertEqual(os.listdir(os.path.join(base, "drafts")), [])  # לא יפורסם שוב בניסיון הבא
+        return sent
+
+    def test_edited_article_goes_straight_to_channel(self):
+        sent = self.run_main(None)
+        self.assertEqual([p["chat_id"] for p in sent], ["CHAN", "ADMIN"])
+        self.assertTrue(sent[0]["text"].startswith("<b>כותרת</b>\n"))
+        self.assertNotIn("reply_markup", sent[1])
+        self.assertNotRegex(sent[1]["text"], r"\d")
+
+    def test_failed_edit_sends_only_a_warning_draft(self):
+        sent = self.run_main("העריכה נכשלה (RuntimeError)")
+        self.assertEqual([p["chat_id"] for p in sent], ["ADMIN"])
+        self.assertIn("ג'מיני", sent[0]["text"])
+        self.assertIn("reply_markup", sent[0])
+
+    def test_admin_notice_failure_does_not_republish(self):
+        sent = self.run_main(None, fail_admin=True)
+        self.assertEqual(sent[0]["chat_id"], "CHAN")
 
 
 class Feeds(unittest.TestCase):

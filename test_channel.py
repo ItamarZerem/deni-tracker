@@ -106,7 +106,44 @@ class Texts(unittest.TestCase):
 
     def test_final_dnp(self):
         text = channel.final_text(game(), 100, 108, 0, channel.deni_box(summary(deni=DNP)), None)
-        self.assertEqual(text, "פורטלנד מפסידה ללייקרס 108-100\nדני לא שיחק (קרסול ימין)")
+        self.assertEqual(text, "פורטלנד מפסידה ללייקרס 108-100\nדני לא שיחק בגלל הפציעה בקרסול ימין")
+
+    def test_final_win_without_deni(self):
+        """‏20.11.26: «דני בניצחון...🔥» כשהוא לא שיחק, ו«החלטת המאמן» אף שהיה Out בגלל כף הרגל."""
+        coach = channel.deni_box(summary(deni=dict(DNP, reason="COACH'S DECISION")))
+        absent = channel.absence_line(coach, "Out", "Injury/Illness - Left Foot; Soreness")
+        star = "הבולט בפורטלנד: שיידון שארפ עם 28 נקודות, 7 ריבאונדים ו-5 אסיסטים"
+        text = channel.final_text(game(), 124, 114, 0, coach, None, None, absent, star)
+        self.assertEqual(text, "פורטלנד מנצחת את הלייקרס 124-114\nדני לא שיחק בגלל הפציעה בכף רגל שמאל\n" + star)
+        self.assertNotIn("🔥", text)
+
+    def test_absence_reason_order(self):
+        coach = {"reason": "COACH'S DECISION"}
+        self.assertEqual(channel.absence_line(coach), "דני לא שיחק (החלטת המאמן)")   # ‏לא היה בדוח
+        self.assertEqual(channel.absence_line(coach, "Questionable", ""), "דני לא שיחק")
+        self.assertEqual(channel.absence_line({"reason": "LEFT FOOT"}), "דני לא שיחק בגלל הפציעה בכף רגל שמאל")
+        self.assertEqual(channel.absence_line(None, "Out", "Illness"), "דני לא שיחק (מחלה)")
+        self.assertEqual(channel.absence_line(None, "Out", "Personal Reasons"), "דני לא שיחק (סיבה אישית)")
+        self.assertEqual(channel.absence_line(None), "דני לא שיחק")
+
+    def test_standout(self):
+        labels = ["MIN", "PTS", "FG", "3PT", "FT", "REB", "AST", "TO", "STL", "BLK", "OREB", "DREB", "PF", "+/-"]
+        player = lambda pid, name, pts, three, reb, ast, stl="1", blk="0": {
+            "athlete": {"id": pid, "displayName": name},
+            "stats": ["30", pts, "9-15", three, "1-2", reb, ast, "1", stl, blk, "1", "3", "2", "+5"]}
+        data = {"boxscore": {"players": [
+            {"team": {"id": "13"}, "statistics": [{"labels": labels, "athletes": [player("1", "Rival", "40", "1-3", "5", "5")]}]},
+            {"team": {"id": "22"}, "statistics": [{"labels": labels, "athletes": [
+                {"athlete": {"id": tracker.PLAYER_ID}, "didNotPlay": True, "stats": []},
+                player("4914336", "Shaedon Sharpe", "28", "5-9", "7", "5"),
+                player("5105565", "Donovan Clingan", "14", "0-0", "15", "2", blk="4"),
+                player("999", "New Guy", "8", "0-1", "2", "1")]}]}]}}
+        self.assertEqual(channel.standout_line(data, game()),
+                         "הבולט בפורטלנד: שיידון שארפ עם 28 נקודות, 7 ריבאונדים, 5 אסיסטים ו-5 שלשות")
+        data["boxscore"]["players"][1]["statistics"][0]["athletes"][2] = player("5105565", "Donovan Clingan", "24", "0-0", "15", "2", blk="4")
+        self.assertEqual(channel.standout_line(data, game()),
+                         "הבולט בפורטלנד: דונובן קלינגן עם 24 נקודות, 15 ריבאונדים, 2 אסיסטים ו-4 חסימות (דאבל-דאבל)")
+        self.assertEqual(channel.standout_line({"boxscore": {"players": []}}, game()), "")
 
     def test_status_updates(self):
         self.assertEqual(channel.status_update_text(game(), ("Available", "")), "✅ עדכון: דני כשיר וישחק הלילה!")

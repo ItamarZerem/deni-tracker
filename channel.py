@@ -410,24 +410,100 @@ def pair_line(game: dict, won: bool, prev_won: Optional[bool]) -> str:
     return f"{gap} הניצחון, {them} מחזירה {le(us)}"
 
 
+# ‏איברים: «בגלל הפציעה ב...». ‏כל השאר (מחלה, סיבה אישית, מנוחה, זעזוע מוח) בסוגריים.
+BODY_PARTS = ("קרסול", "ברך", "שריר", "גב", "שוק", "מפשעה", "כף רגל", "ירך", "שורש", "כתף", "אגודל",
+              "אצבע", "יד", "בוהן", "מרפק", "אכילס")
+
+
+def absence_line(row: Optional[dict], said: str = "", said_reason: str = "") -> str:
+    """‏«דני לא שיחק ...». ‏הסיבה לפי הסדר: מה שנאמר בערוץ לפי הדוח הרשמי, פציעה ב-ESPN, ורק אם דני לא היה
+    בדוח - «החלטת המאמן». ‏20.11.26: ESPN רשמו בהתחלה Coach's Decision, אף שדני היה Out בגלל כף הרגל."""
+    r = tracker.reason_he(said_reason) if said in DOUBT and said_reason else ""
+    espn = (row or {}).get("reason", "")
+    if not r and espn and "COACH" not in espn.upper():
+        r = tracker.reason_he(espn.title())
+    if not r and "COACH" in espn.upper() and said not in DOUBT:
+        r = "החלטת המאמן"
+    if not r:
+        return "דני לא שיחק"
+    if any(r.startswith(part) for part in BODY_PARTS):
+        return f"דני לא שיחק בגלל הפציעה ב{r}"
+    return f"דני לא שיחק ({r})"
+
+
+# ‏תעתיק לשחקן הבולט בפורטלנד (לפי המזהה ב-ESPN). ‏שחקן שלא כאן מופיע בשם האנגלי - אחרי טרייד להוסיף.
+PLAYER_HE = {
+    "4431736": "טומאני קמארה", "4592435": "ברנדן קרלסון", "5081727": "סידי סיסוקו", "5105565": "דונובן קלינגן",
+    "5217746": "יאנג הנסן", "4683678": "סקוט הנדרסון", "3995": "ג'רו הולידיי", "4703889": "ג'ייסון קנט",
+    "4578893": "ויט קרייצ'י", "6606": "דמיאן לילארד", "4279888": "ג'ה מוראנט", "4066399": "מיקה פוטר",
+    "4914336": "שיידון שארפ", "4593043": "ג'ון טונג'ה", "4066211": "רוברט וויליאמס", "4706557": "כריס יאנגבלאד",
+}
+
+
+def standout_line(data: dict, game: dict) -> str:
+    """‏כשדני לא שיחק (איתמר, 20.11.26): השחקן הבולט בקבוצה שלו, בקצרה - נקודות, ריבאונדים, אסיסטים,
+    ומה שבלט מעבר (שלשות, חטיפות, חסימות, דאבל-דאבל). ‏«בולט» = נקודות + חצי ריבאונד + 0.7 אסיסט + חטיפות + חסימות."""
+    def num(v):
+        try:
+            return int(str(v).split("-")[0])
+        except ValueError:
+            return 0
+    best = None
+    for team in data.get("boxscore", {}).get("players", []):
+        if str(team.get("team", {}).get("id")) != str(game["us"]["id"]):
+            continue
+        for group in team.get("statistics", []):
+            labels = group.get("labels") or []
+            for a in group.get("athletes", []):
+                ath = a.get("athlete", {})
+                if ath.get("id") == PLAYER_ID or not a.get("stats") or a.get("didNotPlay"):
+                    continue
+                row = dict(zip(labels, a["stats"]))
+                pts, reb, ast, stl, blk = (num(row.get(k)) for k in ("PTS", "REB", "AST", "STL", "BLK"))
+                value = pts + 0.5 * reb + 0.7 * ast + stl + blk
+                if best is None or value > best[0]:
+                    best = (value, ath, pts, reb, ast, stl, blk, num(row.get("3PT")))
+    if best is None:
+        return ""
+    _, ath, pts, reb, ast, stl, blk, threes = best
+    name = PLAYER_HE.get(str(ath.get("id")), ath.get("displayName", ""))
+    parts = [count(pts, "נקודה", "נקודות"), count(reb, "ריבאונד", "ריבאונדים"), count(ast, "אסיסט", "אסיסטים")]
+    if threes >= 4:
+        parts.append(f"{threes} שלשות")
+    if stl >= 3:
+        parts.append(f"{stl} חטיפות")
+    if blk >= 3:
+        parts.append(f"{blk} חסימות")
+    line = f"הבולט ב{team_he(game['us']['abbr'])}: {name} עם " + ", ".join(parts[:-1]) + f" ו-{parts[-1]}"
+    tens = sum(v >= 10 for v in (pts, reb, ast, stl, blk))
+    if tens >= 3:
+        line += " (טריפל-דאבל)"
+    elif tens == 2:
+        line += " (דאבל-דאבל)"
+    return line
+
+
 def final_text(game: dict, ours: int, theirs: int, ot: int, row: Optional[dict],
-               nxt: Optional[dict], prev_won: Optional[bool] = None) -> str:
+               nxt: Optional[dict], prev_won: Optional[bool] = None,
+               absent: str = "", standout: str = "") -> str:
     us, them = team_he(game["us"]["abbr"]), team_he(game["them"]["abbr"])
     extra = "" if not ot else " אחרי הארכה" if ot == 1 else f" אחרי {ot} הארכות"
-    if ours > theirs:
+    played = bool(minutes(row))
+    if ours > theirs and played:
         lines = [f"דני בניצחון {score(ours, theirs)} של {us} על {them}{extra}🔥"]
+    elif ours > theirs:  # ‏דני לא שיחק: הניצחון של הקבוצה, בלי לשייך אותו אליו (20.11.26)
+        lines = [f"{us} מנצחת את {them} {score(ours, theirs)}{extra}"]
     else:
         lines = [f"{us} מפסידה {le(them)} {score(ours, theirs)}{extra}"]
     pair = pair_line(game, ours > theirs, prev_won)
     if pair:
         lines.append(pair)
-    if minutes(row):
+    if played:
         lines += ["דני מסיים את המשחק עם"] + stats_lines(row, full=True)
     else:
-        r = tracker.reason_he(row["reason"].title()) if row else ""
-        if row and "COACH" in row["reason"].upper():
-            r = "החלטת המאמן"
-        lines.append("דני לא שיחק" + (f" ({r})" if r else ""))
+        lines.append(absent or absence_line(row))
+        if standout:
+            lines.append(standout)
     if nxt:
         lines += ["", next_game_line(nxt, game)]
     return "\n".join(lines)
@@ -564,6 +640,7 @@ def publish_preview(game: dict, gs: dict) -> None:
     gs["preview"] = now_utc().isoformat()
     gs["tv_said"] = tv or ""
     gs["status"] = status[0] if status[0] in DOUBT else "Available"
+    gs["status_reason"] = status[1] if status[0] in DOUBT else ""
     print("נשלח")
     if gs.get("draft"):
         try:
@@ -625,6 +702,7 @@ def status_phase(game: dict, gs: dict, now: dt.datetime, data: Optional[dict]) -
         if (status[0] in DOUBT and status[0] != said) or (status[0] == "Available" and said in DOUBT):
             post(status_update_text(game, status))
             gs["status"] = status[0]
+            gs["status_reason"] = status[1] if status[0] in DOUBT else ""
     elif data is not None and said in DOUBT:
         # ‏אחרי הפתיחה הדוח כבר לא מתעדכן. ‏מה שמכריע הוא ה-boxscore.
         row = deni_box(data)
@@ -688,7 +766,7 @@ def process(game: dict, nxt: Optional[dict], state: dict, now: dt.datetime,
             gs["half"] = True
             save_state(state)
         if st.get("completed"):
-            publish_final(game, data, nxt)
+            publish_final(game, data, nxt, gs)
             gs["final"], gs["final_at"] = True, now.isoformat()
             save_state(state)
     if gs.get("final_at"):
@@ -725,11 +803,19 @@ def prev_result(game: dict) -> Optional[bool]:
     return ours > theirs if ours != theirs else None
 
 
-def publish_final(game: dict, data: dict, nxt: Optional[dict]) -> None:
+def publish_final(game: dict, data: dict, nxt: Optional[dict], gs: Optional[dict] = None) -> None:
     """‏הודעת הסיום, עם תמונת התוצאה. ‏אם התמונה נכשלת - הטקסט יוצא בלעדיה."""
     ours, theirs, ot = scores(data, game)
     row = deni_box(data)
-    text = final_text(game, ours, theirs, ot, row, nxt, prev_result(game))
+    gs = gs or {}
+    absent = standout = ""
+    if not minutes(row):
+        absent = absence_line(row, gs.get("status", ""), gs.get("status_reason", ""))
+        try:
+            standout = standout_line(data, game)
+        except Exception as e:
+            print("השחקן הבולט נכשל:", type(e).__name__)
+    text = final_text(game, ours, theirs, ot, row, nxt, prev_result(game), absent, standout)
     try:
         photo = final_card(game, ours, theirs, ot, row)
     except Exception as e:

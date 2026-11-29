@@ -47,6 +47,14 @@ class Gate(unittest.TestCase):
             self.assertTrue(gate.news_wanted(item(t), NOW), t)
         self.assertFalse(gate.news_wanted(item("Blazers exploring Deni Avdija trade", hours_ago=60), NOW))
 
+    def test_return_from_injury(self):
+        for t in ("Ja Morant set to return tonight vs. Pelicans", "Ja Morant (hamstring) cleared to play against Pelicans",
+                  "ג'ה מוראנט חוזר הלילה לפורטלנד"):
+            self.assertTrue(gate.news_wanted(item(t), NOW), t)
+        for t in ("Ja Morant returns as Blazers beat Pelicans 120-110", "Morant scores 30 in return",
+                  "מוראנט חזר וקלע 30 נקודות"):
+            self.assertFalse(gate.news_wanted(item(t), NOW), t)
+
     def test_collect_first_run_only_marks_seen(self):
         state = {}
         gate.collect_news(state, NOW, [("Google News", item("Blazers exploring Deni Avdija trade"))])

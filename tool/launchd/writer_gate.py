@@ -82,6 +82,10 @@ NOISE_SOURCES = re.compile(r"rotowire|fantasy|sportsbook|covers|action network|p
 URGENT = re.compile(r"\b(trade[sd]?|deal|sign(s|ed|ing)?|extension|contract|waive[sd]?|surgery|out indefinitely|"
                     r"weeks|MRI)\b|טרייד|הועבר|חוזה|הארכ|ניתוח|שבועות", re.I)
 
+# ‏חזרה מפציעה (איתמר, 29.11.26: מוראנט) עוברת גם עם «tonight» או «vs», אבל לא סיכום של משחק עם תוצאה
+RETURN = re.compile(r"\b(return(s|ing)?|back from|cleared to|set to make|make (his )?return)\b|חוזר|חזרה|יחזור|ישוב", re.I)
+RESULT = re.compile(r"\d{2,3}\s*[-–]\s*\d{2,3}|\b(beats?|defeats?|wins?|win over|loss|loses|recap|highlights|takeaways|"
+                    r"scor(e|es|ed|ing)|points)\b|ניצח|הפסיד|הפסד|נקודות|קלע", re.I)
 TEAMS_HE = {
     "ATL": "אטלנטה", "BOS": "בוסטון", "BKN": "ברוקלין", "CHA": "שארלוט", "CHI": "שיקגו",
     "CLE": "קליבלנד", "DAL": "דאלאס", "DEN": "דנבר", "DET": "דטרויט", "GS": "גולדן סטייט",
@@ -301,10 +305,13 @@ def news_key(title: str) -> str:
 
 
 def news_wanted(item: dict, now: dt.datetime) -> bool:
-    """‏טרייד, חוזה ופציעה ארוכה עוברים תמיד. ‏השאר: בלי מילים של משחק ובלי אתרי פנטזי והימורים."""
+    """‏טרייד, חוזה ופציעה ארוכה עוברים תמיד, וגם חזרה מפציעה שאינה סיכום משחק. ‏השאר: בלי מילים של משחק ובלי אתרי פנטזי והימורים."""
     if now - parse_time(item["date"]) > NEWS_MAX_AGE or NOISE_SOURCES.search(item.get("source", "")):
         return False
-    return bool(URGENT.search(item["title"])) or not GAME_NOISE.search(item["title"])
+    title = item["title"]
+    if RETURN.search(title) and not RESULT.search(title):
+        return True
+    return bool(URGENT.search(title)) or not GAME_NOISE.search(title)
 
 
 def load_news() -> dict:

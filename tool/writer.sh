@@ -24,7 +24,7 @@ caffeinate -i /usr/bin/python3 -u "$ROOT/tool/writer.py" "$MODE" "$GAME"
 EXIT=$?
 if [[ $EXIT == 0 ]]; then
   /usr/bin/python3 "$GATE" done "$KEY"
-  echo "הטיוטה נשלחה לטלגרם, והיא מחכה לאישור."
+  echo "הכתיבה הסתיימה."
 else
   echo "הכתיבה נכשלה. ינוסה שוב, או שאפשר להפעיל ידנית."
 fi

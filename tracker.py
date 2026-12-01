@@ -233,11 +233,14 @@ REASON_HE = {
     "Calf": "שוק", "Groin": "מפשעה", "Foot": "כף רגל", "Hip": "ירך", "Wrist": "שורש כף היד",
     "Shoulder": "כתף", "Illness": "מחלה", "Rest": "מנוחה", "Concussion": "זעזוע מוח",
     "Thumb": "אגודל", "Finger": "אצבע", "Hand": "יד", "Toe": "בוהן", "Elbow": "מרפק",
-    "Personal": "סיבה אישית", "Achilles": "אכילס", "Quad": "שריר ארבע-ראשי",
+    "Personal": "סיבה אישית", "Achilles": "אכילס", "Quad": "ירך",
 }
 
 
 def reason_he(reason: str) -> str:
+    # ‏בדוח הרשמי כל סיבה מתחילה ב-«Injury/Illness -», וה-Illness שבה תורגם ל«מחלה» (1.12.26: «מחלה ימין»
+    # ‏במקום ירך ימין). ‏מורידים את הקטגוריה, ונשאר האיבר, או «Illness» כשזו באמת מחלה.
+    reason = re.sub(r"^\s*Injury/Illness\s*-?\s*", "", reason, flags=re.I)
     side = "ימין " if "Right" in reason else "שמאל " if "Left" in reason else ""
     for en, he in REASON_HE.items():
         if en.lower() in reason.lower():

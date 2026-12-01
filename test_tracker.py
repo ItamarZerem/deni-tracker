@@ -360,6 +360,11 @@ class Misc(unittest.TestCase):
         self.assertEqual(tracker.reason_he("Injury/Illness - Right Ankle; Soreness"), "קרסול ימין")
         self.assertEqual(tracker.reason_he("Injury/Illness - Left Hamstring; Strain"), "שריר אחורי בירך שמאל")
         self.assertEqual(tracker.reason_he("Rest"), "מנוחה")
+        # ‏1.12.26: ה-Illness שבקטגוריה תורגם ל«מחלה ימין»
+        self.assertEqual(tracker.reason_he("Injury/Illness -Right Quadriceps"), "ירך ימין")
+        self.assertEqual(tracker.reason_he("Injury/Illness - Right Quadriceps; Contusion"), "ירך ימין")
+        self.assertEqual(tracker.reason_he("Injury/Illness - Illness"), "מחלה")
+        self.assertEqual(tracker.reason_he("Injury/Illness - Right Pectoral; Strain"), "")
 
     def test_parse_report(self):
         pad = " " * 40

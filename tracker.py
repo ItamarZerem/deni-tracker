@@ -233,7 +233,8 @@ REASON_HE = {
     "Calf": "שוק", "Groin": "מפשעה", "Foot": "כף רגל", "Hip": "ירך", "Wrist": "שורש כף היד",
     "Shoulder": "כתף", "Illness": "מחלה", "Rest": "מנוחה", "Concussion": "זעזוע מוח",
     "Thumb": "אגודל", "Finger": "אצבע", "Hand": "יד", "Toe": "בוהן", "Elbow": "מרפק",
-    "Personal": "סיבה אישית", "Achilles": "אכילס", "Quad": "ירך",
+    "Personal": "סיבה אישית", "Achilles": "אכילס", "Quad": "ירך", "Thigh": "ירך",
+    "Head": "ראש", "Eye": "עין", "Face": "פנים", "Nose": "אף", "Neck": "צוואר", "Rib": "צלעות", "Leg": "רגל",
 }
 
 

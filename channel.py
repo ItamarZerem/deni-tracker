@@ -412,7 +412,7 @@ def pair_line(game: dict, won: bool, prev_won: Optional[bool]) -> str:
 
 # ‏איברים: «בגלל הפציעה ב...». ‏כל השאר (מחלה, סיבה אישית, מנוחה, זעזוע מוח) בסוגריים.
 BODY_PARTS = ("קרסול", "ברך", "שריר", "גב", "שוק", "מפשעה", "כף רגל", "ירך", "שורש", "כתף", "אגודל",
-              "אצבע", "יד", "בוהן", "מרפק", "אכילס")
+              "אצבע", "יד", "בוהן", "מרפק", "אכילס", "ראש", "עין", "פנים", "אף", "צוואר", "צלעות", "רגל")
 
 
 def absence_line(row: Optional[dict], said: str = "", said_reason: str = "") -> str:
@@ -485,7 +485,7 @@ def standout_line(data: dict, game: dict) -> str:
 
 def final_text(game: dict, ours: int, theirs: int, ot: int, row: Optional[dict],
                nxt: Optional[dict], prev_won: Optional[bool] = None,
-               absent: str = "", standout: str = "") -> str:
+               absent: str = "", standout: str = "", injured: str = "") -> str:
     us, them = team_he(game["us"]["abbr"]), team_he(game["them"]["abbr"])
     extra = "" if not ot else " אחרי הארכה" if ot == 1 else f" אחרי {ot} הארכות"
     played = bool(minutes(row))
@@ -500,6 +500,8 @@ def final_text(game: dict, ours: int, theirs: int, ot: int, row: Optional[dict],
         lines.append(pair)
     if played:
         lines += ["דני מסיים את המשחק עם"] + stats_lines(row, full=True)
+        if injured:
+            lines.append(injured)
     else:
         lines.append(absent or absence_line(row))
         if standout:
@@ -711,6 +713,94 @@ def status_phase(game: dict, gs: dict, now: dt.datetime, data: Optional[dict]) -
             gs["status"] = "Available"
 
 
+# ---------------------------------------------------------------- פציעה באמצע משחק
+
+# ‏עדכוני Rotowire על דני דרך ESPN (נמצא ב-1.12.26: במשחק מול ניו אורלינס דני ירד עם פציעה ולא חזר, והערוץ שתק).
+# ‏הנוסח קבוע: «Avdija left Sunday's game ... due to an apparent right leg injury», «will not return to ... due to a
+# ‏right quad contusion», «has returned to ...». ‏מגיע כ-10 דקות אחרי המקרה.
+PLAYER_NEWS = "https://site.api.espn.com/apis/fantasy/v2/games/fba/news/players?playerId={}&limit=15"
+INJ_OUT = re.compile(r"\b(will not|won't|not expected to|will not be able to) return\b|ruled out for the (rest|remainder)", re.I)
+INJ_LEFT = re.compile(r"\b(left|exited) (the |\w+'s )?(game|contest|matchup|loss|win|victory)\b|locker room|"
+                      r"(questionable|doubtful|unlikely) to return", re.I)
+INJ_BACK = re.compile(r"\b(has )?returned to\b|\bhas checked back in\b|\bre-entered\b", re.I)
+INJ_START = dt.timedelta(minutes=10)
+
+
+def injury_kind(headline: str) -> Optional[str]:
+    """‏«out» (לא יחזור), «left» (ירד / בספק לחזור), «back» (חזר), או None."""
+    if INJ_OUT.search(headline):
+        return "out"
+    if INJ_BACK.search(headline):
+        return "back"
+    if INJ_LEFT.search(headline):
+        return "left"
+    return None
+
+
+def injury_part(headline: str) -> str:
+    """‏«ירך ימין» מתוך «due to a right quad contusion». ‏"" אם אין סיבה שאפשר לתרגם."""
+    m = re.search(r"\bdue to (?:an? )?(?:apparent )?(.+?)(?:,|\.|$)", headline, re.I)
+    if not m:
+        m = re.search(r"\((\w[\w ]*)\)", headline)  # ‏«Avdija (quad) won't return»
+    return tracker.reason_he(m.group(1).title()) if m else ""
+
+
+def injury_events(game: dict, now: dt.datetime, feed: Optional[list] = None) -> list:
+    """‏[(kind, part, apparent)] מהעדכונים שפורסמו מאז הפתיחה, מהישן לחדש."""
+    if feed is None:
+        feed = tracker.get_json(PLAYER_NEWS.format(PLAYER_ID)).get("feed", [])
+    out = []
+    for item in feed:
+        try:
+            t = tracker.parse_time(item.get("published", ""))
+        except (ValueError, TypeError):
+            continue
+        if not (game["tip"] <= t <= now):
+            continue
+        head = item.get("headline") or item.get("description") or ""
+        kind = injury_kind(head)
+        if kind:
+            out.append((t, kind, injury_part(head), bool(re.search(r"\bapparent", head, re.I))))
+    return [e[1:] for e in sorted(out)]
+
+
+def injury_text(kind: str, part: str, apparent: bool) -> str:
+    if kind == "out":
+        return f"❌ דני לא יחזור למשחק" + (f" בגלל הפציעה ב{part}" if part else "")
+    if kind == "back":
+        return "✅ דני חזר למשחק"
+    where = f", {'כנראה ' if apparent else ''}עם פציעה ב{part}" if part else ""
+    return f"⚠️ דני ירד לחדר ההלבשה{where}. נעדכן כאן"
+
+
+def injury_phase(game: dict, gs: dict, now: dt.datetime, feed: Optional[list] = None, quiet: bool = False) -> None:
+    """‏מפרסם בערוץ כל שינוי פעם אחת. ‏«ירד» אחרי «לא יחזור» לא יוצא, ושני עדכונים שנתפסו יחד = רק האחרון.
+    ‏quiet: רק מעדכן את המצב (בסיום, כדי ששורת הפציעה בהודעת הסיום תהיה מעודכנת)."""
+    events = injury_events(game, now, feed)
+    if not events:
+        return
+    kind, part, apparent = events[-1]
+    part = part or next((p for _, p, _ in reversed(events) if p), "")
+    if kind == gs.get("inj"):
+        return
+    if kind == "left" and gs.get("inj") == "out":
+        return
+    if not quiet:
+        post(injury_text(kind, part, apparent))
+    gs["inj"], gs["inj_part"] = kind, part
+
+
+def injury_final_line(gs: dict) -> str:
+    """‏שורה בהודעת הסיום כשדני שיחק ויצא בגלל פציעה."""
+    part = gs.get("inj_part", "")
+    why = f" בגלל הפציעה ב{part}" if part else " בגלל פציעה"
+    if gs.get("inj") == "out":
+        return f"דני יצא באמצע המשחק{why} ולא חזר"
+    if gs.get("inj") == "left":
+        return f"דני יצא באמצע המשחק{why}"
+    return ""
+
+
 def process(game: dict, nxt: Optional[dict], state: dict, now: dt.datetime,
             prev: Optional[dict] = None) -> None:
     gs = state["games"].setdefault(game["id"], {})
@@ -765,7 +855,11 @@ def process(game: dict, nxt: Optional[dict], state: dict, now: dt.datetime,
                 post(half_text(game, *scores(data, game)[:2], row))
             gs["half"] = True
             save_state(state)
+        if not st.get("completed") and now - tip >= INJ_START:
+            safely(injury_phase, game, gs, now)
+            save_state(state)
         if st.get("completed"):
+            safely(injury_phase, game, gs, now, None, True)
             publish_final(game, data, nxt, gs)
             gs["final"], gs["final_at"] = True, now.isoformat()
             save_state(state)
@@ -815,7 +909,8 @@ def publish_final(game: dict, data: dict, nxt: Optional[dict], gs: Optional[dict
             standout = standout_line(data, game)
         except Exception as e:
             print("השחקן הבולט נכשל:", type(e).__name__)
-    text = final_text(game, ours, theirs, ot, row, nxt, prev_result(game), absent, standout)
+    text = final_text(game, ours, theirs, ot, row, nxt, prev_result(game), absent, standout,
+                      injury_final_line(gs) if minutes(row) else "")
     try:
         photo = final_card(game, ours, theirs, ot, row)
     except Exception as e:

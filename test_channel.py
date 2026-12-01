@@ -901,3 +901,72 @@ class BackToBack(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MidGameInjury(unittest.TestCase):
+    """‏1.12.26: דני ירד באמצע המשחק מול ניו אורלינס ולא חזר, והערוץ לא אמר כלום."""
+    TIP = "2026-10-28T03:00:00+00:00"
+
+    def item(self, minutes, headline):
+        t = tracker.parse_time(self.TIP) + dt.timedelta(minutes=minutes)
+        return {"published": t.strftime("%Y-%m-%dT%H:%M:%SZ"), "headline": headline}
+
+    def feed(self):
+        return [
+            self.item(116, "Avdija will not return to Sunday's game against the Pelicans due to a right quad contusion."),
+            self.item(104, "Avdija left Sunday's game against the Pelicans for the locker room due to an apparent right leg injury, Casey Holdahl reports."),
+            self.item(-300, "Avdija (quad) was left off the injury report and will play Sunday."),
+        ]
+
+    def at(self, minutes):
+        return tracker.parse_time(self.TIP) + dt.timedelta(minutes=minutes)
+
+    def test_kinds(self):
+        self.assertEqual(channel.injury_kind("Avdija won't return Sunday due to a sprained ankle."), "out")
+        self.assertEqual(channel.injury_kind("Avdija is questionable to return to Sunday's game with a hip injury."), "left")
+        self.assertEqual(channel.injury_kind("Avdija has returned to Sunday's game."), "back")
+        self.assertIsNone(channel.injury_kind("Avdija (quad) was left off the injury report."))
+        self.assertIsNone(channel.injury_kind("Avdija will play Sunday."))
+
+    def test_part(self):
+        self.assertEqual(channel.injury_part("left the game due to an apparent right leg injury, X reports."), "רגל ימין")
+        self.assertEqual(channel.injury_part("won't return due to a right quad contusion."), "ירך ימין")
+        self.assertEqual(channel.injury_part("Avdija (ankle) won't return Sunday."), "קרסול")
+        self.assertEqual(channel.injury_part("Avdija exited Sunday's game."), "")
+
+    def test_sequence_posts_once_each(self):
+        gs, posts = {}, []
+        with mock.patch.object(channel, "post", posts.append):
+            for m in (100, 106, 110, 120, 130):
+                channel.injury_phase(game(self.TIP), gs, self.at(m), self.feed())
+        self.assertEqual(posts, ["⚠️ דני ירד לחדר ההלבשה, כנראה עם פציעה ברגל ימין. נעדכן כאן",
+                                 "❌ דני לא יחזור למשחק בגלל הפציעה בירך ימין"])
+        self.assertEqual(channel.injury_final_line(gs), "דני יצא באמצע המשחק בגלל הפציעה בירך ימין ולא חזר")
+
+    def test_both_at_once_posts_only_latest(self):
+        gs, posts = {}, []
+        with mock.patch.object(channel, "post", posts.append):
+            channel.injury_phase(game(self.TIP), gs, self.at(125), self.feed())
+        self.assertEqual(posts, ["❌ דני לא יחזור למשחק בגלל הפציעה בירך ימין"])
+
+    def test_returned(self):
+        feed = [self.item(60, "Avdija left Sunday's game with a left ankle injury."),
+                self.item(75, "Avdija has returned to Sunday's game.")]
+        gs, posts = {}, []
+        with mock.patch.object(channel, "post", posts.append):
+            channel.injury_phase(game(self.TIP), gs, self.at(65), feed)
+            channel.injury_phase(game(self.TIP), gs, self.at(80), feed)
+        self.assertEqual(posts[-1], "✅ דני חזר למשחק")
+        self.assertEqual(channel.injury_final_line(gs), "")
+
+    def test_quiet_at_final(self):
+        gs, posts = {"inj": "left", "inj_part": "רגל ימין"}, []
+        with mock.patch.object(channel, "post", posts.append):
+            channel.injury_phase(game(self.TIP), gs, self.at(150), self.feed(), True)
+        self.assertEqual(posts, [])
+        self.assertEqual(gs["inj"], "out")
+
+    def test_final_text_line(self):
+        text = channel.final_text(game(), 112, 108, 0, channel.deni_box(summary(deni=PLAYED)), None,
+                                  injured="דני יצא באמצע המשחק בגלל הפציעה בירך ימין ולא חזר")
+        self.assertIn("ולא חזר", text.splitlines()[-1])

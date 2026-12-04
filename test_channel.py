@@ -970,3 +970,57 @@ class MidGameInjury(unittest.TestCase):
         text = channel.final_text(game(), 112, 108, 0, channel.deni_box(summary(deni=PLAYED)), None,
                                   injured="דני יצא באמצע המשחק בגלל הפציעה בירך ימין ולא חזר")
         self.assertIn("ולא חזר", text.splitlines()[-1])
+
+
+class Cup(unittest.TestCase):
+    """‏גביע ה-NBA (4.12.26): ESPN מסמנים ב-notes, וה-type נשאר עונה סדירה."""
+
+    def cup(self, stage, **kw):
+        return {**game(**kw), "cup": stage}
+
+    def test_stage_from_notes(self):
+        note = lambda h: {"notes": [{"type": "event", "headline": h}]}
+        self.assertEqual(channel.cup_stage(note("NBA Cup - Group Play")), "group")
+        self.assertEqual(channel.cup_stage(note("NBA Cup - Quarterfinals")), "qf")
+        self.assertEqual(channel.cup_stage(note("NBA Cup - Semifinals")), "sf")
+        self.assertEqual(channel.cup_stage(note("NBA Cup - Championship")), "final")
+        self.assertEqual(channel.cup_stage({}), "")
+        self.assertEqual(channel.cup_stage(note("Mexico City Game")), "")
+
+    def test_preview_quarterfinal(self):
+        g = self.cup("qf", home=True, abbr="MEM", tip="2026-12-06T03:00:00+00:00")
+        text = channel.preview_text(g, "ספורט 5", ("Available", ""))
+        self.assertTrue(text.startswith("🏆 רבע גמר גביע ה-NBA, המנצחת עולה לחצי הגמר!\n\n"))
+        self.assertIn("מארחים הלילה (5:00) את ממפיס", text)
+        # ‏שורת פתיחה של איתמר לא מוחקת את הגביע
+        self.assertTrue(channel.preview_text(g, None, ("Available", ""), "משהו").startswith("🏆"))
+        self.assertEqual(channel.cup_label(g), "גביע ה-NBA · רבע הגמר")
+
+    def test_preview_regular_unchanged(self):
+        text = channel.preview_text(game(), None, ("Available", ""))
+        self.assertNotIn("גביע", text)
+        self.assertEqual(channel.cup_label(game()), "עונה סדירה")
+
+    def test_final_text_advance_and_out(self):
+        row = channel.deni_box(summary(deni=PLAYED))
+        g = self.cup("qf", home=True, abbr="MEM")
+        won = channel.final_text(g, 110, 100, 0, row, None).split("\n")
+        self.assertEqual(won[0], "🏆 פורטלנד עולה לחצי הגמר של גביע ה-NBA!")
+        self.assertTrue(won[1].startswith("דני בניצחון"))
+        lost = channel.final_text(g, 100, 110, 0, row, None).split("\n")
+        self.assertTrue(lost[0].endswith(" ונפרדת מגביע ה-NBA ברבע הגמר"))
+        champ = channel.final_text(self.cup("final", neutral=True), 110, 100, 0, row, None)
+        self.assertTrue(champ.startswith("🏆 פורטלנד זוכה בגביע ה-NBA!"))
+        self.assertIn("(הגמר לא נספר בסטטיסטיקה של העונה)", champ)
+        group = channel.final_text(self.cup("group"), 110, 100, 0, row, None)
+        self.assertTrue(group.startswith("דני בניצחון"))
+
+    def test_next_game_line(self):
+        nxt = self.cup("qf", home=True, abbr="MEM", tip="2026-12-06T03:00:00+00:00")
+        self.assertEqual(channel.next_game_line(nxt),
+                         "משחק הבא בין שבת לראשון (5:00) נגד ממפיס (בבית), רבע גמר גביע ה-NBA🏆")
+
+    def test_week_text(self):
+        g = self.cup("qf", home=True, abbr="MEM", tip="2026-12-06T03:00:00+00:00")
+        self.assertIn("· רבע גמר גביע ה-NBA🏆", channel.week_text([(g, None)]))
+        self.assertNotIn("גביע", channel.week_text([(self.cup("group"), None)]))

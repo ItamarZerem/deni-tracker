@@ -15,6 +15,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 ROOT = os.path.dirname(os.path.abspath(__file__))
 FONT = os.path.join(ROOT, "fonts", "Heebo.ttf")
 W, H = 1280, 720
+GOLD = (250, 196, 40)
 CHANNEL = "עדכונים דני אבדיה"
 BASE = (11, 13, 18)
 
@@ -120,10 +121,10 @@ def jpeg(img: Image.Image) -> bytes:
 
 
 def preview_card(us: dict, them: dict, when: str, date: str, label: str = "",
-                 chip: str = "", player_png: str = "") -> bytes:
+                 chip: str = "", player_png: str = "", gold: bool = False) -> bytes:
     """‏us / them: {"name": "פורטלנד", "logo": url, "color": hex, "alt": hex}.
     ‏when: «הלילה 5:00». ‏date: «יום שלישי 28.10». ‏label: «עונה סדירה» / «פלייאוף».
-    ‏chip: תגית צהובה ליד דני, למשל «בספק למשחק»."""
+    ‏chip: תגית צהובה ליד דני, למשל «בספק למשחק». ‏gold: התווית בולטת (משחק בגביע ה-NBA)."""
     img = background(team_color(us["color"], us.get("alt", "")),
                      team_color(them["color"], them.get("alt", ""))).convert("RGBA")
     draw = ImageDraw.Draw(img)
@@ -137,7 +138,9 @@ def preview_card(us: dict, them: dict, when: str, date: str, label: str = "",
     header(draw)
     text_center(draw, (W // 2, 128), when, font(64, 900))
     text_center(draw, (W // 2, 188), date, font(34, 500), fill=(255, 255, 255, 220))
-    if label:
+    if label and gold:
+        text_center(draw, (W // 2, 236), label, font(38, 800), fill=GOLD)
+    elif label:
         text_center(draw, (W // 2, H - 40), label, font(30, 600), fill=(255, 255, 255, 200))
     if chip:
         pill(draw, chip, W // 2, H - 96, 32, (250, 196, 40))
@@ -145,7 +148,7 @@ def preview_card(us: dict, them: dict, when: str, date: str, label: str = "",
 
 
 def score_card(us: dict, them: dict, ours: int, theirs: int, title: str, chip: str,
-               player_png: str = "") -> bytes:
+               player_png: str = "", label: str = "") -> bytes:
     """‏תמונת הסיום: התוצאה בגדול, כל מספר ליד הלוגו של הקבוצה שלו (שלנו מימין),
     והמנצחת בלבן מלא. ‏title: «סיום» / «סיום אחרי הארכה». ‏chip: השורה של דני."""
     img = background(team_color(us["color"], us.get("alt", "")),
@@ -160,6 +163,8 @@ def score_card(us: dict, them: dict, ours: int, theirs: int, title: str, chip: s
     draw = ImageDraw.Draw(img)
     header(draw)
     text_center(draw, (W // 2, 118), title, font(46, 800), fill=(255, 255, 255, 230))
+    if label:  # ‏«רבע גמר גביע ה-NBA», מתחת למספרים
+        text_center(draw, (W // 2, 365), label, font(36, 800), fill=GOLD)
     win, lose = (255, 255, 255, 255), (255, 255, 255, 140)
     big = font(150, 900)
     draw.text((W // 2 + 175, 250), str(ours), font=big, anchor="mm", fill=win if ours > theirs else lose)
@@ -231,7 +236,7 @@ def week_card(team: dict, title: str, dates: str, rows: list) -> bytes:
         img.alpha_composite(opp, (780 - opp.width // 2, cy - opp.height // 2))
         draw = ImageDraw.Draw(img)
         draw.text((735, cy), get_display(r["name"]), font=font(40, 800), anchor="rm")
-        pill(draw, r["side"], 405, cy, 26, (255, 255, 255))
+        pill(draw, r["side"], 405, cy, 26, GOLD if r.get("cup") else (255, 255, 255))
         if r.get("tv"):
             draw.text((95, cy), get_display(r["tv"]), font=font(30, 600), fill=(250, 196, 40), anchor="lm")
     return jpeg(img)

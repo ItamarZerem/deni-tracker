@@ -65,6 +65,12 @@ TEAMS_HE = {
 SPORT5_KEY = {"LAC": "קליפרס", "LAL": "לייקרס", "OKC": "אוקלהומה"}
 
 SEASON_LABEL = {2: "עונה סדירה", 3: "פלייאוף", 5: "פליי-אין"}
+# ‏גביע ה-NBA (4.12.26): ESPN מסמנים את המשחקים ב-notes («NBA Cup - Quarterfinals»), וה-type נשאר עונה סדירה.
+CUP_STAGES = (("Group", "group"), ("Quarter", "qf"), ("Semi", "sf"), ("Champion", "final"), ("Final", "final"))
+CUP_STAGE_HE = {"group": "שלב הבתים", "qf": "רבע הגמר", "sf": "חצי הגמר", "final": "הגמר"}
+CUP_NEXT_HE = {"qf": "חצי הגמר", "sf": "הגמר"}
+CUP_NAME = {"group": "משחק בתים בגביע ה-NBA", "qf": "רבע גמר גביע ה-NBA", "sf": "חצי גמר גביע ה-NBA",
+            "final": "גמר גביע ה-NBA"}
 DAYS_HE = ["יום שני", "יום שלישי", "יום רביעי", "יום חמישי", "יום שישי", "שבת", "יום ראשון"]
 
 # ‏כפתורי ערוץ השידור בטיוטה. ‏callback_data מוגבל ל-64 בתים, לכן קודים קצרים.
@@ -177,13 +183,33 @@ def schedule(team_id: str) -> list:
             home = sides["home"]["id"] == team_id
             games[e["id"]] = {
                 "id": e["id"], "tip": parse_time(e["date"]), "home": home,
-                "neutral": bool(c.get("neutralSite")), "type": st,
+                "neutral": bool(c.get("neutralSite")), "type": st, "cup": cup_stage(c),
                 "us": sides["home" if home else "away"], "them": sides["away" if home else "home"],
             }
     out = sorted(games.values(), key=lambda g: g["tip"])
     for a, b in zip(out, out[1:]):  # ‏«שוב» ו«יום אחרי» בהודעת המשחק
-        b["prev"] = {k: a[k] for k in ("id", "tip", "home", "neutral", "us", "them")}
+        b["prev"] = {k: a[k] for k in ("id", "tip", "home", "neutral", "us", "them", "cup")}
     return out
+
+
+def cup_stage(comp: dict) -> str:
+    """‏"group" / "qf" / "sf" / "final", או "" למשחק שאינו בגביע ה-NBA."""
+    for n in comp.get("notes") or []:
+        h = n.get("headline", "")
+        if "NBA Cup" in h or "In-Season" in h:
+            return next((key for word, key in CUP_STAGES if word in h), "group")
+    return ""
+
+
+def cup_name(game: Optional[dict]) -> str:
+    """‏«רבע גמר גביע ה-NBA» / «משחק בתים בגביע ה-NBA» / ""."""
+    return CUP_NAME.get((game or {}).get("cup", ""), "")
+
+
+def cup_label(game: dict) -> str:
+    """‏התווית בתמונה, במקום «עונה סדירה»."""
+    stage = game.get("cup", "")
+    return f"גביע ה-NBA · {CUP_STAGE_HE[stage]}" if stage else SEASON_LABEL.get(game["type"], "")
 
 
 def team_look(team_id: str) -> dict:
@@ -299,6 +325,29 @@ def opening(game: dict) -> str:
     return line + "🏀"
 
 
+def cup_intro(game: dict) -> str:
+    """‏השורה הראשונה בהודעת משחק בגביע. ‏נשארת גם כשאיתמר כותב שורת פתיחה משלו.
+    ‏בלי מקום: מ-2026 חצי הגמר אצל המדורגת גבוה יותר, והגמר באינדיאנפוליס, וזה עוד ישתנה."""
+    stage = game.get("cup", "")
+    if stage in CUP_NEXT_HE:
+        return f"🏆 {cup_name(game)}, המנצחת עולה ל{CUP_NEXT_HE[stage]}!"
+    if stage == "final":
+        return f"🏆 {cup_name(game)}, המנצחת זוכה בגביע!"
+    return f"🏆 {cup_name(game)}" if stage else ""
+
+
+def cup_result(game: dict, won: bool) -> str:
+    """‏אחרי משחק נוקאאוט בגביע: «🏆 פורטלנד עולה לחצי הגמר של גביע ה-NBA!». ‏בהפסד: «ומודחת...»,
+    שמתחבר לשורת התוצאה."""
+    stage, us = game.get("cup", ""), team_he(game["us"]["abbr"])
+    if stage in CUP_NEXT_HE:
+        return (f"🏆 {us} עולה ל{CUP_NEXT_HE[stage]} של גביע ה-NBA!" if won
+                else f" ונפרדת מגביע ה-NBA ב{CUP_STAGE_HE[stage]}")
+    if stage == "final":
+        return f"🏆 {us} זוכה בגביע ה-NBA!" if won else " ומסיימת את גביע ה-NBA במקום השני"
+    return ""
+
+
 def on_tv(tv: str) -> str:
     return ("ב" if "֐" <= tv[0] <= "׿" else "ב-") + tv
 
@@ -313,7 +362,7 @@ def status_line(status: tuple) -> str:
 
 def preview_text(game: dict, tv: Optional[str], status: tuple, headline: str = "") -> str:
     """‏הודעת המשחק. ‏שורת פתיחה מיוחדת מאיתמר מחליפה את השורה האוטומטית."""
-    parts = [headline.strip() or opening(game), status_line(status)]
+    parts = [cup_intro(game), headline.strip() or opening(game), status_line(status)]
     if tv:
         parts.append(f"המשחק משודר {on_tv(tv)}🔥")
     parts.append(LINKS_LINE)
@@ -387,12 +436,13 @@ def day_phrase(tip: dt.datetime) -> str:
 def next_game_line(nxt: dict, game: Optional[dict] = None, now: Optional[dt.datetime] = None) -> str:
     """‏«משחק הבא בין שני לשלישי (5:00) נגד דנבר (בחוץ)». ‏משחק לילה נקרא לפי שני הימים.
     ‏אחרי משחק (game), כשהבא כבר מחר: «משחק הבא כבר הלילה (5:00), שוב נגד אוקלהומה סיטי (בבית)»."""
-    side = "בבית" if nxt["home"] else "בחוץ"
+    side = "במגרש ניטרלי" if nxt.get("neutral") else "בבית" if nxt["home"] else "בחוץ"
     again = "שוב " if same_rival(game, nxt) else ""
+    cup = f", {cup_name(nxt)}🏆" if nxt.get("cup") else ""
     if b2b(game, nxt):
         when = when_word(nxt["tip"], now)
-        return f"משחק הבא כבר {when} ({clock(nxt['tip'])}), {again}נגד {team_he(nxt['them']['abbr'])} ({side})"
-    return f"משחק הבא {day_phrase(nxt['tip'])} ({clock(nxt['tip'])}) {again}נגד {team_he(nxt['them']['abbr'])} ({side})"
+        return f"משחק הבא כבר {when} ({clock(nxt['tip'])}), {again}נגד {team_he(nxt['them']['abbr'])} ({side}){cup}"
+    return f"משחק הבא {day_phrase(nxt['tip'])} ({clock(nxt['tip'])}) {again}נגד {team_he(nxt['them']['abbr'])} ({side}){cup}"
 
 
 def pair_line(game: dict, won: bool, prev_won: Optional[bool]) -> str:
@@ -494,7 +544,9 @@ def final_text(game: dict, ours: int, theirs: int, ot: int, row: Optional[dict],
     elif ours > theirs:  # ‏דני לא שיחק: הניצחון של הקבוצה, בלי לשייך אותו אליו (20.11.26)
         lines = [f"{us} מנצחת את {them} {score(ours, theirs)}{extra}"]
     else:
-        lines = [f"{us} מפסידה {le(them)} {score(ours, theirs)}{extra}"]
+        lines = [f"{us} מפסידה {le(them)} {score(ours, theirs)}{extra}{cup_result(game, False)}"]
+    if ours > theirs and cup_result(game, True):
+        lines.insert(0, cup_result(game, True))
     pair = pair_line(game, ours > theirs, prev_won)
     if pair:
         lines.append(pair)
@@ -502,6 +554,8 @@ def final_text(game: dict, ours: int, theirs: int, ot: int, row: Optional[dict],
         lines += ["דני מסיים את המשחק עם"] + stats_lines(row, full=True)
         if injured:
             lines.append(injured)
+        if game.get("cup") == "final":
+            lines.append("(הגמר לא נספר בסטטיסטיקה של העונה)")
     else:
         lines.append(absent or absence_line(row))
         if standout:
@@ -602,9 +656,9 @@ def card_for(game: dict, status: tuple) -> bytes:
         {"name": card_name(us["abbr"]), **team_look(us["id"])},
         {"name": card_name(them["abbr"]), **team_look(them["id"])},
         f"{when_word(game['tip'], preview_at(game['tip']))} {clock(game['tip'])}", date_he(game["tip"]),
-        SEASON_LABEL.get(game["type"], ""),
+        cup_label(game),
         {"Questionable": "בספק למשחק", "Doubtful": "בספק גדול", "Out": "לא ישחק"}.get(status[0], ""),
-        tracker.ICON,
+        tracker.ICON, gold=bool(game.get("cup")),
     )
 
 
@@ -881,7 +935,7 @@ def final_card(game: dict, ours: int, theirs: int, ot: int, row: Optional[dict])
         chip = "דני לא שיחק"
     return card.score_card({"name": card_name(us["abbr"]), **team_look(us["id"])},
                            {"name": card_name(them["abbr"]), **team_look(them["id"])},
-                           ours, theirs, title, chip, tracker.ICON)
+                           ours, theirs, title, chip, tracker.ICON, cup_name(game))
 
 
 def prev_result(game: dict) -> Optional[bool]:
@@ -1061,6 +1115,11 @@ def log_has_previous(log: list, prev: Optional[dict]) -> bool:
 
 
 def milestones_phase(game: dict, gs: dict, row: dict, prev: Optional[dict]) -> None:
+    if game.get("cup") == "final":   # ‏הגמר לא נספר בסטטיסטיקה, אין בו שיאים או רפים
+        gs["milestones"] = True
+        return
+    if prev and prev.get("cup") == "final":
+        prev = None   # ‏הגמר לא ייכנס ל-gamelog, ולא מחכים לו
     log = [g for g in career_log() if g["id"] != game["id"]]
     if not log_has_previous(log, prev):
         return   # ‏ננסה שוב בריצה הבאה
@@ -1187,6 +1246,7 @@ def week_text(rows: list) -> str:
         side = "בבית" if g["home"] else "בחוץ"
         again = "שוב " if same_rival(g.get("prev"), g) and b2b(g.get("prev"), g) else ""
         line = f"🔸 {day_phrase(g['tip'])} ({clock(g['tip'])}) {again}נגד {team_he(g['them']['abbr'])} ({side})"
+        line += f" · {cup_name(g)}🏆" if g.get("cup") in CUP_STAGE_HE and g["cup"] != "group" else ""
         lines.append(line + (f" · {tv}" if tv else ""))
     return "משחקי השבוע:\n\n" + "\n".join(lines)
 
@@ -1202,7 +1262,9 @@ def week_post(gl: list) -> tuple:
     title = f"השבוע הקרוב של דני ו{team_he(gl[0]['us']['abbr'])}"
     photo = card.week_card(team_look(gl[0]["us"]["id"]), title, span,
                            [{"date": date_he(g["tip"]), "time": clock(g["tip"]), "name": card_name(g["them"]["abbr"]),
-                             "logo": team_look(g["them"]["id"])["logo"], "side": "בית" if g["home"] else "חוץ",
+                             "logo": team_look(g["them"]["id"])["logo"],
+                             "side": ("גביע · " if g.get("cup") else "") + ("בית" if g["home"] else "חוץ"),
+                             "cup": bool(g.get("cup")),
                              "tv": tv or ""} for g, tv in rows])
     return week_text(rows), photo
 

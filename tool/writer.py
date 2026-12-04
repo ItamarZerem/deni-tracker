@@ -40,7 +40,7 @@ UA = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit
                     "(KHTML, like Gecko) Chrome/130.0 Safari/537.36"}
 MAX_ARTICLE = 3900  # מגבלת ההודעה בטלגרם היא 4,096 תווים, כולל שורת הטיוטה
 CLAUDE_TIMEOUT = 25 * 60
-GEMINI_MODEL = "gemini-4-argon-high"
+GEMINI_MODEL = "gemini-4-neon-high"  # Argon הוסר מ-agy בעדכון של 1.12.26
 H = dt.timedelta(hours=1)
 
 # בלוגים של קבוצות. הבדיקה מ-4.11.26: רובם עונים ב-/rss/index.xml, חלקם ב-/feed, וחלקם חסומים.
@@ -303,6 +303,17 @@ def schedule_text(mode: str, game: dict, games: list, ref: dt.datetime) -> str:
         elif channel.same_rival(game, nxt):
             line += " ⚡ שוב מול אותה יריבה."
         lines.append(line)
+    stage = game.get("cup", "")   # ‏4.12.26: הכתבות כמעט לא הזכירו שמשחק הוא בגביע
+    if stage == "group":
+        lines.append("⚡ זה משחק בשלב הבתים של גביע ה-NBA (נספר גם בעונה הסדירה). "
+                     "לכתוב את זה, ואם המקורות מזכירים את המצב בבית - גם אותו.")
+    elif stage:
+        stakes = (f"המנצחת עולה ל{channel.CUP_NEXT_HE[stage]}, המפסידה מודחת" if stage in channel.CUP_NEXT_HE
+                  else "המנצחת זוכה בגביע. הגמר לא נספר במאזן ובסטטיסטיקה של העונה")
+        lines.append(f"⚡ זה {channel.cup_name(game)}, משחק נוקאאוט: {stakes}. זה הסיפור המרכזי של "
+                     f"{'הכתבה' if mode == 'preview' else 'הסיכום'}, כבר מהכותרת. «גביע ה-NBA», לא «טורניר העונה».")
+    if nxt and nxt.get("cup") and nxt["cup"] != "group" and nxt["cup"] != stage:
+        lines.append(f"⚡ המשחק הבא הוא {channel.cup_name(nxt)}.")
     meetings = [g for g in games if g["them"]["abbr"] == game["them"]["abbr"]]
     k = next(n for n, g in enumerate(meetings, 1) if g["id"] == game["id"])
     if len(meetings) > 1:
@@ -480,10 +491,14 @@ def run_gemini(prompt: str) -> str:
     env = {k: v for k, v in os.environ.items()
            if k not in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "TELEGRAM_TOKEN")}
     agy = shutil.which("agy") or os.path.expanduser("~/.local/bin/agy")
-    cmd = [agy, "-p", prompt, "--model", GEMINI_MODEL, "--output-format", "text",
-           "--print-timeout", "10m", "--disable-slash-commands"]
-    r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, cwd=work, env=env,
-                       timeout=CLAUDE_TIMEOUT)
+    base = [agy, "-p", prompt, "--output-format", "text", "--print-timeout", "10m", "--disable-slash-commands"]
+    run = lambda cmd: subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, cwd=work,
+                                     env=env, timeout=CLAUDE_TIMEOUT)
+    r = run(base + ["--model", GEMINI_MODEL])
+    if r.returncode != 0 and "not recognized" in (r.stderr + r.stdout):
+        # agy מתעדכן לבד ולפעמים מסיר דגמים (1.12.26: Argon). אז הדגם שלו כברירת מחדל, ולא נפילה.
+        print("הדגם של ג'מיני לא קיים יותר, עובר לדגם ברירת המחדל", flush=True)
+        r = run(base)
     if r.returncode != 0:
         raise RuntimeError(f"agy יצא עם קוד {r.returncode}")
     return r.stdout

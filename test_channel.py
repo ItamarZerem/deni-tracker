@@ -1024,3 +1024,34 @@ class Cup(unittest.TestCase):
         g = self.cup("qf", home=True, abbr="MEM", tip="2026-12-06T03:00:00+00:00")
         self.assertIn("· רבע גמר גביע ה-NBA🏆", channel.week_text([(g, None)]))
         self.assertNotIn("גביע", channel.week_text([(self.cup("group"), None)]))
+
+
+class AllStar(unittest.TestCase):
+    def run_at(self, state, when):
+        sent = []
+        with mock.patch.object(channel, "tg", lambda m, p, *a: sent.append(p["text"])), \
+                mock.patch.object(channel, "save_state", lambda s: None):
+            channel.allstar_phase(state, dt.datetime.fromisoformat(when))
+        return sent
+
+    def test_open_once_in_window(self):
+        state = {}
+        self.assertEqual(self.run_at(state, "2026-12-15T16:59Z"), [])
+        sent = self.run_at(state, "2026-12-15T17:04Z")
+        self.assertEqual(len(sent), 1)
+        self.assertIn("https://www.nba.com/vote", sent[0])
+        self.assertEqual(self.run_at(state, "2026-12-15T17:09Z"), [])
+        self.assertEqual(self.run_at({}, "2026-12-15T21:01Z"), [])
+
+    def test_triple_days(self):
+        posts = {k: (at, t) for k, at, t in channel.allstar_posts()}
+        self.assertEqual(len(posts), 8)
+        self.assertEqual(posts["x3-25.12"][0].hour, 12)   # ‏יום שישי
+        self.assertEqual(posts["x3-22.12"][0].hour, 19)
+        self.assertIn("עוד 5 ימים", posts["x3-22.12"][1])
+        self.assertIn("האחרון", posts["x3-18.1"][1])
+        self.assertEqual(len(self.run_at({}, "2027-01-05T17:30Z")), 1)
+
+    def test_no_guillemets(self):
+        for _, _, t in channel.allstar_posts():
+            self.assertNotIn("«", t)

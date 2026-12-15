@@ -1038,14 +1038,16 @@ class AllStar(unittest.TestCase):
         state = {}
         self.assertEqual(self.run_at(state, "2026-12-15T16:59Z"), [])
         sent = self.run_at(state, "2026-12-15T17:04Z")
-        self.assertEqual(len(sent), 1)
+        self.assertEqual(len(sent), 2)
         self.assertIn("https://www.nba.com/vote", sent[0])
+        self.assertIn("https://t.me/DeniAvdijaUpdates", sent[0])
+        self.assertIn("2,202,605", sent[1])
         self.assertEqual(self.run_at(state, "2026-12-15T17:09Z"), [])
         self.assertEqual(self.run_at({}, "2026-12-15T21:01Z"), [])
 
     def test_triple_days(self):
         posts = {k: (at, t) for k, at, t in channel.allstar_posts()}
-        self.assertEqual(len(posts), 8)
+        self.assertEqual(len(posts), 9)
         self.assertEqual(posts["x3-25.12"][0].hour, 12)   # ‏יום שישי
         self.assertEqual(posts["x3-22.12"][0].hour, 19)
         self.assertIn("עוד 5 ימים", posts["x3-22.12"][1])
